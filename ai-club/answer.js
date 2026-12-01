@@ -35,10 +35,85 @@ function render() {
   if (s.type === 'talk') renderWait(s);
   else if (s.type === 'quote') renderQuote();
   else if (s.type === 'join') renderJoined();
+  else if (s.type === 'community') renderCommunity(s);
+  else if (s.kind === 'match') renderMatch(s);
   else if (s.kind === 'percent') renderPercent(s);
   else if (s.kind === 'choice' || s.kind === 'scale') renderChoice(s);
   else renderText(s);
   window.scrollTo(0, 0);
+}
+
+function renderCommunity(s) {
+  root.append(el('div', { class: 'ph-card ph-wait' }, [
+    el('div', { class: 'ph-label', text: 'Сообщество' }),
+    el('h1', { class: 'ph-talk', text: s.title }),
+    el('div', { class: 'ph-hint', text: s.text }),
+    s.url ? el('a', { class: 'ph-btn', href: s.url, target: '_blank', rel: 'noopener', text: 'Вступить в Insight Community' }) : null,
+    el('div', { class: 'ph-note', text: 'Следующий вопрос появится здесь сам — эту страницу можно не закрывать.' })
+  ]));
+}
+
+// два поля: «могу помочь» и «ищу помощь» — одной кнопкой уходят оба, если заполнены
+function renderMatch(s) {
+  const mk = (cfg, side) => {
+    const input = el('textarea', { class: 'ph-input', maxlength: String(s.maxLen), rows: '2', placeholder: cfg.placeholder, enterkeyhint: 'next' });
+    return { side, input, label: el('div', { class: 'ph-flabel ' + side }, [el('i'), cfg.label]) };
+  };
+  const fields = [mk(s.give, 'give'), mk(s.seek, 'seek')];
+  const btn = el('button', { class: 'ph-btn', text: 'Отправить', disabled: true });
+  const status = el('div', { class: 'ph-status' });
+  const mineBox = el('div', { class: 'ph-mine' });
+
+  function paintMine() {
+    const l = mine[s.id] || [];
+    mineBox.replaceChildren(...(l.length ? [
+      el('div', { class: 'ph-mine-t', text: 'Ваши ответы на экране' }),
+      ...l.map((x) => el('div', { class: 'ph-mine-i ' + x.side, text: (x.side === 'seek' ? s.seek.short : s.give.short) + ': ' + x.t }))
+    ] : []));
+  }
+  const refresh = () => { btn.disabled = fields.every((f) => !f.input.value.trim()); };
+  fields.forEach((f) => f.input.addEventListener('input', refresh));
+
+  btn.addEventListener('click', () => {
+    const items = fields
+      .map((f) => ({ side: f.side, t: f.input.value.replace(/\s+/g, ' ').trim().slice(0, s.maxLen) }))
+      .filter((x) => x.t);
+    if (!items.length) return;
+    btn.disabled = true;
+    btn.textContent = 'Отправляем…';
+    status.className = 'ph-status';
+    status.textContent = '';
+    const job = sendWithTimeout(Promise.all(items.map((x) => store.addText(s.id, x.t, DEVICE, { side: x.side }))));
+    job.onSlow(() => { status.textContent = 'Интернет медленный — ответ уйдёт, как только появится связь.'; });
+    job.promise.then(() => {
+      job.done();
+      mine[s.id] = [...(Array.isArray(mine[s.id]) ? mine[s.id] : []), ...items];
+      saveMine(mine);
+      fields.forEach((f) => { f.input.value = ''; });
+      btn.textContent = 'Отправить ещё';
+      status.className = 'ph-status ok';
+      status.textContent = 'Отправлено — смотрите на экран! Можно добавить ещё.';
+      paintMine();
+    }).catch((err) => {
+      job.done();
+      btn.disabled = false;
+      btn.textContent = 'Отправить';
+      status.className = 'ph-status err';
+      status.textContent = 'Не отправилось. Попробуйте ещё раз.' + (err && err.code ? ' (' + err.code + ')' : '');
+    });
+  });
+
+  root.append(el('div', { class: 'ph-card' }, [
+    el('div', { class: 'ph-label', text: 'Вопрос ' + s.n }),
+    el('h1', { class: 'ph-q', text: s.title }),
+    el('div', { class: 'ph-hint', text: s.hint }),
+    fields[0].label, fields[0].input,
+    fields[1].label, fields[1].input,
+    btn,
+    status
+  ]), mineBox);
+  if ((mine[s.id] || []).length) btn.textContent = 'Отправить ещё';
+  paintMine();
 }
 
 function renderJoined() {

@@ -48,8 +48,8 @@ async function firebaseStore() {
     onSlide(cb, onError) { onValue(r('state/slide'), (s) => cb(s.val()), onError); },
     setSlide(n) { return set(r('state/slide'), n); },
     onAnswers(cb, onError) { onValue(r('answers'), (s) => cb(s.val() || {}), onError); },
-    addText(qid, text, device) {
-      return push(r('answers/' + qid), { t: text, d: device, at: serverTimestamp() });
+    addText(qid, text, device, extra) {
+      return push(r('answers/' + qid), { ...(extra || {}), t: text, d: device, at: serverTimestamp() });
     },
     // один ответ с телефона: ключ — сам телефон, повторная отправка заменяет ответ
     setOwn(qid, data, device) {
@@ -67,6 +67,10 @@ async function firebaseStore() {
 // ---------- демо ----------
 
 const DEMO_TEXT = {
+  helpMatch: {
+    give: ['чат-боты', 'автоматизация', 'промптинг', 'n8n', 'вайбкодинг', 'генерация видео', 'Make', 'обучение команды', 'RAG', 'ИИ-агенты', 'контент'],
+    seek: ['автоматизация отчётов', 'чат-бот для продаж', 'инвестор', 'генерация видео', 'юрист по ИИ', 'n8n', 'контент для соцсетей', 'CTO', 'ИИ-агенты', 'дизайн']
+  },
   vibecoded: ['Telegram-бот', 'сайт', 'лендинг', 'CRM', 'Telegram-бот', 'парсер', 'мобильное приложение', 'сайт',
     'бот для записи', 'игра', 'дашборд', 'Telegram-бот', 'скрипт для Excel', 'Chrome-расширение', 'сайт', 'ничего пока'],
   agentIs: ['помощник', 'цифровой сотрудник', 'автоматизация', 'стажёр', 'помощник', 'бот с руками', 'будущее',
@@ -113,7 +117,7 @@ function demoStore() {
   function addDemo(qid, n) {
     const q = SLIDES.find((s) => s.id === qid);
     if (!q) return;
-    const textKind = q.kind === 'cloud' || q.kind === 'cards';
+    const textKind = q.kind === 'cloud' || q.kind === 'cards' || q.kind === 'match';
     if (textKind && !DEMO_TEXT[qid]) return;   // для нового текстового вопроса нет выдуманных ответов
     answers[qid] = answers[qid] || {};
     for (let i = 0; i < n; i++) {
@@ -125,6 +129,10 @@ function demoStore() {
         const k = q.options.length;
         const v = Math.min(k - 1, Math.floor(Math.pow(Math.random(), q.kind === 'scale' ? 1.3 : 1.6) * k));
         answers[qid]['p' + (++seq)] = { v, d: 'p' + seq, at: Date.now() };
+      } else if (q.kind === 'match') {
+        const side = Math.random() < 0.5 ? 'give' : 'seek';
+        const list = DEMO_TEXT[qid][side];
+        answers[qid][key()] = { t: list[Math.floor(Math.random() * list.length)], side, d, at: Date.now() };
       } else if (q.single) {
         const list = DEMO_TEXT[qid];
         answers[qid]['p' + (++seq)] = { t: list[seq % list.length], d: 'p' + seq, at: Date.now() };
@@ -150,7 +158,7 @@ function demoStore() {
     onSlide(cb) { slideCbs.push(cb); cb(slide); },
     setSlide(n) { slide = n; slideCbs.forEach((cb) => cb(slide)); return Promise.resolve(); },
     onAnswers(cb) { answerCbs.push(cb); cb(JSON.parse(JSON.stringify(answers))); },
-    addText(qid, t, d) { (answers[qid] = answers[qid] || {})[key()] = { t, d, at: Date.now() }; fire(); return Promise.resolve(); },
+    addText(qid, t, d, extra) { (answers[qid] = answers[qid] || {})[key()] = { ...(extra || {}), t, d, at: Date.now() }; fire(); return Promise.resolve(); },
     setOwn(qid, data, d) { (answers[qid] = answers[qid] || {})[d] = { ...data, d, at: Date.now() }; fire(); return Promise.resolve(); },
     setHidden(qid, k, h) { if (answers[qid] && answers[qid][k]) { if (h) answers[qid][k].hidden = true; else delete answers[qid][k].hidden; } fire(); return Promise.resolve(); },
     clear(qid) { delete answers[qid]; fire(); return Promise.resolve(); },

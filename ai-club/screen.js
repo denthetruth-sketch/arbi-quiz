@@ -2,7 +2,7 @@
 
 import { EVENT, SLIDES, QUESTION_COUNT, TALK_COUNT } from './config.js';
 import { openStore, DEMO, ROOM, DEFAULT_ROOM, el, plural, clampSlide } from './store.js';
-import { visible, hiddenCount, people, cloudWords, percentStats, choiceStats } from './tally.js';
+import { visible, hiddenCount, people, cloudWords, percentStats, choiceStats, matchStats } from './tally.js';
 
 const root = document.getElementById('root');
 const offlineBar = document.getElementById('offline');
@@ -74,6 +74,7 @@ function build() {
   if (s.type === 'talk') buildTalk(s);
   else if (s.type === 'quote') buildQuote(s);
   else if (s.type === 'join') buildJoin(s);
+  else if (s.type === 'community') buildCommunity(s);
   else buildQuestion(s);
   builtSlide = slide;
   update();
@@ -109,6 +110,28 @@ function paintJoined() {
     refs.joined.classList.add('bump');
   }
   refs.joinedLabel.textContent = plural(joined, 'телефон уже подключился', 'телефона уже подключились', 'телефонов уже подключились');
+}
+
+function buildCommunity(s) {
+  const qr = s.url ? qrSvg(s.url) : null;
+  root.append(
+    header('СООБЩЕСТВО'),
+    el('main', { class: 'c-main' }, [
+      el('div', { class: 'c-left' }, [
+        el('h1', { class: 'c-title', text: s.title }),
+        el('div', { class: 'c-text', text: s.text }),
+        el('div', { class: 'c-row' }, [
+          el('div', { class: 'c-qr' }, [qr || el('div', { class: 'c-qr-missing', text: 'Впишите ссылку на сообщество в config.js' })]),
+          el('div', { class: 'c-scan' }, [el('b', { text: s.scan }), el('span', { text: s.scanSub })])
+        ])
+      ]),
+      el('div', { class: 'c-shot' }, [
+        el('div', { class: 'c-frame' }, [el('img', { src: s.image, alt: 'Ветка AI Club в Insight Community' })]),
+        el('div', { class: 'c-badge', text: s.badge })
+      ])
+    ]),
+    el('footer', { class: 's-foot' }, [progress()])
+  );
 }
 
 function buildQuote(s) {
@@ -200,6 +223,7 @@ function update() {
   else if (s.kind === 'scale') renderScale(s, bucket);
   else if (visible(bucket).length === 0) renderEmpty();
   else if (s.kind === 'cloud') renderCloud(s, bucket, firstPaint);
+  else if (s.kind === 'match') renderMatch(s, bucket, firstPaint);
   else renderCards(s, bucket, firstPaint);
 
   updateMenu();
@@ -265,6 +289,103 @@ function renderCards(s, bucket, firstPaint) {
   }));
   list.forEach((a) => known.add(a.key));
   fit(2.1, 0.95);
+}
+
+// «Могу помочь» | «Совпадения» | «Ищу помощь».
+// Когда запрос появляется с обеих сторон, он прилетает из боковой колонки в центр.
+function renderMatch(s, bucket, firstPaint) {
+  const { give, seek, matches } = matchStats(bucket);
+  const known = seen[s.id];
+
+  // где слова стояли до перерисовки — чтобы совпавшее красиво перелетело в центр
+  const before = new Map();
+  if (refs.inner.classList.contains('match')) {
+    refs.inner.querySelectorAll('[data-key]').forEach((n) => {
+      before.set(n.dataset.side + ':' + n.dataset.key, n.getBoundingClientRect());
+    });
+  }
+
+  const side = (list, name, color) => {
+    const max = list[0] ? list[0].count : 1;
+    return list.map((w) => {
+      const t = max > 1 ? Math.sqrt((w.count - 1) / (max - 1)) : 0;
+      const id = name + ':' + w.key + '#' + w.count;
+      const node = el('span', {
+        class: 'w' + (!firstPaint && !known.has(id) ? ' new' : ''),
+        'data-key': w.key, 'data-side': name,
+        title: 'Двойной клик — скрыть',
+        style: 'font-size:' + (1 + t * 0.5).toFixed(2) + 'em;color:' + color + ';font-weight:' + (t > 0.5 ? 700 : t > 0 ? 600 : 500),
+        ondblclick: () => hideKeys(s.id, w.answerKeys)
+      }, [w.label, w.count > 1 ? el('sup', { text: String(w.count) }) : null]);
+      known.add(id);
+      return node;
+    });
+  };
+
+  const pairs = matches.map((m) => {
+    const id = 'pair:' + m.key;
+    const node = el('div', {
+      class: 'm-pair' + (!firstPaint && !known.has(id) && !before.has('pair:' + m.key) ? ' new' : ''),
+      'data-key': m.key, 'data-side': 'pair', 'data-give': m.giveKey, 'data-seek': m.seekKey,
+      title: 'Двойной клик — скрыть',
+      ondblclick: () => hideKeys(s.id, m.answerKeys)
+    }, [
+      m.same
+        ? el('span', { class: 'm-pl', text: m.label })
+        : el('span', { class: 'm-pl two' }, [el('span', { class: 'g', text: m.giveLabel }), el('span', { class: 'k', text: m.seekLabel })]),
+      el('span', { class: 'm-pn' }, [el('b', { class: 'g', text: String(m.give) }), ' ⇄ ', el('b', { class: 'k', text: String(m.seek) })])
+    ]);
+    known.add(id);
+    return node;
+  });
+
+  const col = (cls, head, sub, body) => el('div', { class: 'm-col ' + cls }, [
+    el('div', { class: 'm-head' }, [el('span', { class: 'm-dot' }), head, sub ? el('span', { class: 'm-sub', text: sub }) : null]),
+    el('div', { class: 'm-body' }, body)
+  ]);
+
+  refs.inner.className = 'q-inner match';
+  refs.inner.replaceChildren(
+    col('give', s.give.short, null, side(give, 'give', 'var(--violet)')),
+    col('pairs', 'Совпадения', matches.length ? String(matches.length) : null,
+      pairs.length ? pairs : [el('div', { class: 'm-wait', text: 'Здесь встретятся одинаковые запросы' })]),
+    col('seek', s.seek.short, null, side(seek, 'seek', 'var(--mint)'))
+  );
+  fitMatch();
+
+  // перелёт: из старого места в новое
+  refs.inner.querySelectorAll('.m-pair[data-key]').forEach((n) => {
+    if (before.has('pair:' + n.dataset.key)) return;
+    const was = before.get('give:' + n.dataset.give) || before.get('seek:' + n.dataset.seek);
+    if (!was) return;
+    const now = n.getBoundingClientRect();
+    const dx = (was.left + was.width / 2) - (now.left + now.width / 2);
+    const dy = (was.top + was.height / 2) - (now.top + now.height / 2);
+    n.animate([
+      { transform: 'translate(' + dx + 'px,' + dy + 'px) scale(.85)', opacity: 0.7 },
+      { transform: 'none', opacity: 1 }
+    ], { duration: 1100, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    n.classList.add('just');
+  });
+}
+
+// каждая колонка должна влезть по высоте — уменьшаем общий шрифт
+function fitMatch() {
+  const inner = refs.inner;
+  const base = parseFloat(getComputedStyle(root).fontSize) || 16;
+  const bodies = [...inner.querySelectorAll('.m-body')];
+  inner.classList.add('measuring');
+  let f = 1.7;
+  inner.style.fontSize = f * base + 'px';
+  let guard = 60;
+  const pills = [...inner.querySelectorAll('.m-pair')];
+  const over = () => bodies.some((b) => b.scrollHeight > b.clientHeight + 1 || b.scrollWidth > b.clientWidth + 1)
+    || pills.some((p) => p.scrollWidth > p.clientWidth + 1);
+  while (guard-- > 0 && f > 0.9 && over()) {
+    f = Math.max(0.9, f * 0.94);
+    inner.style.fontSize = f * base + 'px';
+  }
+  inner.classList.remove('measuring');
 }
 
 // шрифт уменьшается, пока всё не влезет; если ответов совсем много — внизу обрезаются самые старые.
