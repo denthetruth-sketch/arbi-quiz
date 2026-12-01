@@ -11,7 +11,7 @@ export const EVENT = {
 
 // Ссылка-приглашение в Insight Community (Telegram). Из неё рисуется QR на слайде сообщества
 // и кнопка «Вступить» на телефонах.
-export const COMMUNITY_URL = '';
+export const COMMUNITY_URL = 'https://t.me/+RqIKKxOdxKYzODRi';
 
 // Экраны по порядку. Стрелки ← → на ноутбуке листают их у всех сразу.
 //   quote    — цитата на весь экран
@@ -80,9 +80,12 @@ export const SLIDES = [
     title: 'Продолжаем в Insight Community',
     text: 'В ветке AI Club задавайте вопросы, делитесь кейсами и находите тех, кто может помочь — или кому можете помочь вы.',
     url: COMMUNITY_URL,
-    scan: 'Наведите камеру',
-    scanSub: 'и вступайте в ветку AI Club',
-    badge: 'AI Club · 394 участника',
+    scan: 'Наведите камеру на QR',
+    scanSub: 'и вступайте — ветка AI Club ждёт ваших вопросов',
+    stats: [
+      { value: '394', label: 'участника в сообществе' },
+      { value: 'AI Club', label: 'отдельная ветка про ИИ' }
+    ],
     image: 'img/community.webp'
   },
   {

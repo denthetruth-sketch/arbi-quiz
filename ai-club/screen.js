@@ -27,10 +27,10 @@ function answerUrl() {
   return u.toString();
 }
 
-function qrSvg(text) {
+function qrSvg(text, ecc) {
   /* global qrcode */
   if (typeof qrcode !== 'function') return null;
-  const qr = qrcode(0, 'M');
+  const qr = qrcode(0, ecc || 'M');
   qr.addData(text);
   qr.make();
   const n = qr.getModuleCount();
@@ -112,26 +112,32 @@ function paintJoined() {
   refs.joinedLabel.textContent = plural(joined, 'телефон уже подключился', 'телефона уже подключились', 'телефонов уже подключились');
 }
 
+// QR сообщества — с высокой коррекцией ошибок, чтобы логотип Telegram в центре не мешал считыванию
+const TG_LOGO = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="12" fill="#2AABEE"/>' +
+  '<path fill="#fff" d="M5.4 11.7 17.2 7.1c.55-.2 1.03.13.85.95l-2 9.45c-.15.67-.55.83-1.1.52l-3.05-2.25-1.47 1.42c-.16.16-.3.3-.62.3l.22-3.1 5.65-5.1c.25-.22-.05-.34-.38-.12l-6.98 4.4-3-.94c-.66-.2-.67-.66.13-.98Z"/></svg>';
+
 function buildCommunity(s) {
-  const qr = s.url ? qrSvg(s.url) : null;
+  const qr = s.url ? qrSvg(s.url, 'H') : null;
   root.append(
     header('СООБЩЕСТВО'),
     el('main', { class: 'c-main' }, [
       el('div', { class: 'c-left' }, [
         el('h1', { class: 'c-title', text: s.title }),
         el('div', { class: 'c-text', text: s.text }),
-        el('div', { class: 'c-row' }, [
-          el('div', { class: 'c-qr' }, [qr || el('div', { class: 'c-qr-missing', text: 'Впишите ссылку на сообщество в config.js' })]),
-          el('div', { class: 'c-scan' }, [el('b', { text: s.scan }), el('span', { text: s.scanSub })])
-        ])
+        el('div', { class: 'c-stats' }, (s.stats || []).map((x) => el('div', { class: 'c-stat' }, [el('b', { text: x.value }), el('span', { text: x.label })]))),
+        el('div', { class: 'c-scan' }, [el('b', { text: s.scan }), el('span', { text: s.scanSub })])
       ]),
       el('div', { class: 'c-shot' }, [
         el('div', { class: 'c-frame' }, [el('img', { src: s.image, alt: 'Ветка AI Club в Insight Community' })]),
-        el('div', { class: 'c-badge', text: s.badge })
+        el('div', { class: 'c-qr' }, qr
+          ? [qr, el('div', { class: 'c-logo' })]
+          : [el('div', { class: 'c-qr-missing', text: 'Впишите ссылку на сообщество в config.js' })])
       ])
     ]),
     el('footer', { class: 's-foot' }, [progress()])
   );
+  const logo = root.querySelector('.c-logo');
+  if (logo) logo.innerHTML = TG_LOGO;
 }
 
 function buildQuote(s) {
