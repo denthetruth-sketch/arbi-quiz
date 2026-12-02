@@ -39,6 +39,15 @@ export const SLIDES = [
   },
   {
     type: 'question',
+    id: 'source',             // под этим именем ответы лежат в базе — не меняйте во время события
+    kind: 'choice',
+    title: 'Откуда вы узнали про наш ИИ-клуб?',
+    hint: 'Выбери, что сработало первым. Можно поменять.',
+    options: ['Подписан на наш Instagram', 'Наш Telegram', 'От друзей и коллег', 'ИИ рассказал',
+      'Афиша или анонс мероприятий', 'Работаю в Insight Place', 'Другое']
+  },
+  {
+    type: 'question',
     id: 'name',
     kind: 'cloud',
     single: true,
