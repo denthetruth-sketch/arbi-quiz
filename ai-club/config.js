@@ -126,7 +126,7 @@ export const SLIDES = [
     hint: 'Выбери 1 или 2. Можно поменять.',
     options: ['Видео 1', 'Видео 2'],
     videos: ['video/avatar-1.mp4', 'video/avatar-2.mp4'],
-    correct: null             // 0 — если ИИ первое видео, 1 — если второе; тогда клавиша R покажет ответ
+    correct: 1                // ИИ-аватар — второе видео (avatar-2.mp4); клавиша R показывает ответ
   },
   {
     type: 'talk',
