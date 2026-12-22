@@ -125,7 +125,11 @@ function demoStore() {
       if (q.kind === 'percent') {
         const v = Math.max(0, Math.min(100, Math.round((Math.random() * 0.8 + Math.random() * 0.4) * 60 / 5) * 5));
         answers[qid]['p' + (++seq)] = { v, d: 'p' + seq, at: Date.now() };
-      } else if (q.kind === 'choice' || q.kind === 'scale') {
+      } else if (q.kind === 'multi') {
+        const k = q.options.length;
+        const vs = [...Array(k - 1).keys()].filter(() => Math.random() < 0.35);
+        answers[qid]['p' + (++seq)] = { vs: vs.length ? vs : [k - 1], d: 'p' + seq, at: Date.now() };
+      } else if (q.kind === 'choice' || q.kind === 'scale' || q.kind === 'duel') {
         const k = q.options.length;
         const v = Math.min(k - 1, Math.floor(Math.pow(Math.random(), q.kind === 'scale' ? 1.3 : 1.6) * k));
         answers[qid]['p' + (++seq)] = { v, d: 'p' + seq, at: Date.now() };

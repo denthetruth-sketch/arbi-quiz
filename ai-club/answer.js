@@ -38,7 +38,9 @@ function render() {
   else if (s.type === 'community') renderCommunity(s);
   else if (s.kind === 'match') renderMatch(s);
   else if (s.kind === 'percent') renderPercent(s);
-  else if (s.kind === 'choice' || s.kind === 'scale') renderChoice(s);
+  else if (s.type === 'videos') renderWatch(s);
+  else if (s.kind === 'multi') renderMulti(s);
+  else if (s.kind === 'choice' || s.kind === 'scale' || s.kind === 'duel') renderChoice(s);
   else renderText(s);
   window.scrollTo(0, 0);
 }
@@ -114,6 +116,64 @@ function renderMatch(s) {
   ]), mineBox);
   if ((mine[s.id] || []).length) btn.textContent = 'Отправить ещё';
   paintMine();
+}
+
+function renderWatch(s) {
+  root.append(el('div', { class: 'ph-card ph-wait' }, [
+    el('div', { class: 'ph-label', text: 'Смотрите на экран' }),
+    el('h1', { class: 'ph-talk', text: s.title }),
+    el('div', { class: 'ph-hint', text: s.hint }),
+    el('div', { class: 'ph-note', text: 'Вопрос появится здесь сам — страницу можно не закрывать.' })
+  ]));
+}
+
+// несколько вариантов: отметил галочками — отправил; можно поменять и отправить снова
+function renderMulti(s) {
+  const prev = Array.isArray(mine[s.id]) ? mine[s.id] : [];
+  const picked = new Set(prev);
+  const status = el('div', { class: 'ph-status' + (prev.length ? ' ok' : ''), text: prev.length ? 'Ваш ответ на экране. Можно поменять.' : '' });
+  const btn = el('button', { class: 'ph-btn', text: prev.length ? 'Изменить ответ' : 'Отправить', disabled: !picked.size });
+  const buttons = s.options.map((label, i) => el('button', {
+    class: 'ph-opt check' + (picked.has(i) ? ' on' : ''),
+    onclick: () => {
+      if (picked.has(i)) picked.delete(i); else picked.add(i);
+      buttons[i].classList.toggle('on', picked.has(i));
+      btn.disabled = !picked.size;
+    }
+  }, [el('span', { class: 'ph-box' }), el('span', { text: label })]));
+
+  btn.addEventListener('click', () => {
+    const vs = [...picked].sort((a, b) => a - b);
+    if (!vs.length) return;
+    btn.disabled = true;
+    btn.textContent = 'Отправляем…';
+    const job = sendWithTimeout(store.setOwn(s.id, { vs }, DEVICE));
+    job.onSlow(() => { status.className = 'ph-status'; status.textContent = 'Интернет медленный — ответ уйдёт, как только появится связь.'; });
+    job.promise.then(() => {
+      job.done();
+      mine[s.id] = vs;
+      saveMine(mine);
+      btn.disabled = false;
+      btn.textContent = 'Изменить ответ';
+      status.className = 'ph-status ok';
+      status.textContent = 'Принято! Смотрите на экран — можно поменять.';
+    }).catch((err) => {
+      job.done();
+      btn.disabled = false;
+      btn.textContent = 'Отправить';
+      status.className = 'ph-status err';
+      status.textContent = 'Не отправилось. Попробуйте ещё раз.' + (err && err.code ? ' (' + err.code + ')' : '');
+    });
+  });
+
+  root.append(el('div', { class: 'ph-card' }, [
+    el('div', { class: 'ph-label', text: 'Вопрос ' + s.n }),
+    el('h1', { class: 'ph-q', text: s.title }),
+    el('div', { class: 'ph-hint', text: s.hint }),
+    el('div', { class: 'ph-opts' }, buttons),
+    btn,
+    status
+  ]));
 }
 
 function renderJoined() {

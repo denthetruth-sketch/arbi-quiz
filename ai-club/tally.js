@@ -152,3 +152,17 @@ export function matchStats(bucket) {
     matches
   };
 }
+
+// несколько вариантов с одного телефона: { vs: [номера] }; доля — от числа ответивших
+export function multiStats(bucket, k) {
+  const counts = new Array(k).fill(0);
+  let n = 0;
+  visible(bucket).forEach((a) => {
+    const vs = Array.isArray(a.vs) ? a.vs : [];
+    const ok = [...new Set(vs.map(Number))].filter((v) => Number.isInteger(v) && v >= 0 && v < k);
+    if (!ok.length) return;
+    n += 1;
+    ok.forEach((v) => { counts[v] += 1; });
+  });
+  return { n, counts };
+}

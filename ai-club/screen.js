@@ -2,7 +2,7 @@
 
 import { EVENT, SLIDES, QUESTION_COUNT, TALK_COUNT } from './config.js';
 import { openStore, DEMO, ROOM, DEFAULT_ROOM, el, plural, clampSlide } from './store.js';
-import { visible, hiddenCount, people, cloudWords, percentStats, choiceStats, matchStats } from './tally.js';
+import { visible, hiddenCount, people, cloudWords, percentStats, choiceStats, matchStats, multiStats } from './tally.js';
 
 const root = document.getElementById('root');
 const offlineBar = document.getElementById('offline');
@@ -16,6 +16,7 @@ let seen = {};            // какие ответы уже показаны —
 let refs = {};
 let shownAvg = 0;
 let joined = 0;
+let revealed = false;   // клавиша R: показать правильный ответ на этом слайде
 
 // ---------- адрес для телефонов ----------
 
@@ -69,12 +70,14 @@ function build() {
   const s = SLIDES[slide];
   refs = {};
   shownAvg = 0;
+  revealed = false;
   root.replaceChildren();
   root.className = 's-root ' + (s.type === 'question' ? 'is-question kind-' + s.kind : 'is-' + s.type);
   if (s.type === 'talk') buildTalk(s);
   else if (s.type === 'quote') buildQuote(s);
   else if (s.type === 'join') buildJoin(s);
   else if (s.type === 'community') buildCommunity(s);
+  else if (s.type === 'videos') buildVideos(s);
   else buildQuestion(s);
   builtSlide = slide;
   update();
@@ -115,6 +118,47 @@ function paintJoined() {
 // QR сообщества — с высокой коррекцией ошибок, чтобы логотип Telegram в центре не мешал считыванию
 const TG_LOGO = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="12" fill="#2AABEE"/>' +
   '<path fill="#fff" d="M5.4 11.7 17.2 7.1c.55-.2 1.03.13.85.95l-2 9.45c-.15.67-.55.83-1.1.52l-3.05-2.25-1.47 1.42c-.16.16-.3.3-.62.3l.22-3.1 5.65-5.1c.25-.22-.05-.34-.38-.12l-6.98 4.4-3-.94c-.66-.2-.67-.66.13-.98Z"/></svg>';
+
+// ---------- видео ----------
+// Вертикальные 9:16. Играют без звука по кругу; клик — включить звук (с начала), ещё клик — выключить.
+// Пока файла нет — рамка с подписью, слайд не ломается.
+
+function videoFrame(src, label, cls) {
+  const v = el('video', { src, muted: true, loop: true, playsinline: true, autoplay: true, preload: 'auto' });
+  v.muted = true;
+  const sound = el('div', { class: 'v-sound', text: '🔇' });
+  const frame = el('div', { class: 'v-frame ' + (cls || '') }, [
+    v,
+    el('div', { class: 'v-missing' }, [el('b', { text: label ? 'Видео ' + label : 'Видео' }), el('span', { text: 'появится здесь, когда файл будет в ai-club/' + src })]),
+    label ? el('div', { class: 'v-label', text: label }) : null,
+    sound
+  ]);
+  v.addEventListener('error', () => frame.classList.add('missing'));
+  v.addEventListener('loadeddata', () => frame.classList.remove('missing'));
+  frame.addEventListener('click', () => {
+    if (frame.classList.contains('missing')) return;
+    const turnOn = v.muted;
+    root.querySelectorAll('.v-frame video').forEach((o) => { o.muted = true; });
+    root.querySelectorAll('.v-sound').forEach((o) => { o.textContent = '🔇'; });
+    if (turnOn) { v.muted = false; v.currentTime = 0; v.play().catch(() => {}); sound.textContent = '🔊'; }
+  });
+  v.play().catch(() => {});
+  return frame;
+}
+
+function buildVideos(s) {
+  root.append(
+    header(s.videos.length > 1 ? 'ВИДЕО' : 'ВИДЕО'),
+    el('main', { class: 'v-main' }, [
+      el('div', { class: 'v-head' }, [
+        el('h1', { class: 'v-title', text: s.title }),
+        el('div', { class: 'v-hint', text: s.hint })
+      ]),
+      el('div', { class: 'v-row n' + s.videos.length }, s.videos.map((x) => videoFrame(x.src, x.label)))
+    ]),
+    el('footer', { class: 's-foot' }, [progress()])
+  );
+}
 
 function buildCommunity(s) {
   const qr = s.url ? qrSvg(s.url, 'H') : null;
@@ -212,7 +256,8 @@ function update() {
   const s = SLIDES[slide];
   if (s.type !== 'question' || !refs.stage) return;
   const bucket = answers[s.id] || {};
-  const n = (s.kind === 'percent' || s.kind === 'choice' || s.kind === 'scale') ? visible(bucket).length : people(bucket);
+  const n = s.kind === 'multi' ? multiStats(bucket, s.options.length).n
+    : (s.kind === 'percent' || s.kind === 'choice' || s.kind === 'scale' || s.kind === 'duel') ? visible(bucket).length : people(bucket);
   if (refs.count.textContent !== String(n)) {
     refs.count.textContent = String(n);
     refs.count.classList.remove('bump');
@@ -225,7 +270,8 @@ function update() {
   seen[s.id] = seen[s.id] || new Set();
 
   if (s.kind === 'percent') renderPercent(bucket);
-  else if (s.kind === 'choice') renderChoice(s, bucket);
+  else if (s.kind === 'choice' || s.kind === 'multi') renderChoice(s, bucket);
+  else if (s.kind === 'duel') renderDuel(s, bucket);
   else if (s.kind === 'scale') renderScale(s, bucket);
   else if (visible(bucket).length === 0) renderEmpty();
   else if (s.kind === 'cloud') renderCloud(s, bucket, firstPaint);
@@ -416,7 +462,7 @@ function fit(maxRem, minRem) {
 
 // выбор: горизонтальные столбики в порядке вариантов, лидер подсвечен
 function renderChoice(s, bucket) {
-  const { n, counts } = choiceStats(bucket, s.options.length);
+  const { n, counts } = s.kind === 'multi' ? multiStats(bucket, s.options.length) : choiceStats(bucket, s.options.length);
   if (!refs.rows) {
     refs.rows = s.options.map((label, i) => {
       const fill = el('i', { style: '--c:' + PALETTE[i % PALETTE.length] });
@@ -429,9 +475,12 @@ function renderChoice(s, bucket) {
       ]);
       return { row, fill, num, pct };
     });
-    refs.inner.className = 'q-inner choice';
+    refs.inner.className = 'q-inner choice' + (s.options.length > 6 ? ' many' : '');
     refs.inner.style.fontSize = '';
-    refs.inner.replaceChildren(...refs.rows.map((r) => r.row));
+    refs.inner.replaceChildren(
+      ...(s.kind === 'multi' ? [el('div', { class: 'c-note', text: 'Можно несколько ответов · проценты — от ответивших' })] : []),
+      ...refs.rows.map((r) => r.row)
+    );
   }
   const top = Math.max(1, ...counts);
   const lead = Math.max(...counts);
@@ -441,6 +490,38 @@ function renderChoice(s, bucket) {
     r.pct.textContent = n ? Math.round(counts[i] / n * 100) + '%' : '';
     r.row.classList.toggle('lead', lead > 0 && counts[i] === lead);
     r.row.classList.toggle('zero', counts[i] === 0);
+    r.row.classList.toggle('correct', revealed && s.correct === i);
+  });
+}
+
+// «Видео 1 или видео 2»: оба видео рядом, под каждым доля голосов
+function renderDuel(s, bucket) {
+  const { n, counts } = choiceStats(bucket, s.options.length);
+  if (!refs.duel) {
+    refs.duel = s.options.map((label, i) => {
+      const frame = videoFrame(s.videos[i], String(i + 1), 'small');
+      const fill = el('i');
+      const pct = el('b', { text: '—' });
+      const num = el('span');
+      const verdict = el('div', { class: 'd-verdict' });
+      const col = el('div', { class: 'd-col' }, [frame, verdict, el('div', { class: 'd-bar' }, [fill]), el('div', { class: 'd-num' }, [pct, num])]);
+      return { col, fill, pct, num, verdict };
+    });
+    refs.inner.className = 'q-inner duel';
+    refs.inner.style.fontSize = '';
+    refs.inner.replaceChildren(...refs.duel.map((d) => d.col));
+  }
+  const lead = Math.max(...counts);
+  refs.duel.forEach((d, i) => {
+    const p = n ? Math.round(counts[i] / n * 100) : 0;
+    d.fill.style.width = p + '%';
+    d.pct.textContent = n ? p + '%' : '—';
+    d.num.textContent = counts[i] + ' ' + plural(counts[i], 'голос', 'голоса', 'голосов');
+    d.col.classList.toggle('lead', lead > 0 && counts[i] === lead);
+    const show = revealed && s.correct != null;
+    d.col.classList.toggle('is-ai', show && s.correct === i);
+    d.col.classList.toggle('is-real', show && s.correct !== i);
+    d.verdict.textContent = show ? (s.correct === i ? 'ИИ-аватар' : 'Настоящее') : '';
   });
 }
 
@@ -469,6 +550,7 @@ function renderScale(s, bucket) {
   }
   const top = Math.max(1, ...counts);
   refs.steps.forEach((x, i) => {
+    x.col.classList.toggle('correct', revealed && s.correct === i);
     x.fill.style.height = (counts[i] / top * 100) + '%';
     x.num.textContent = counts[i] ? String(counts[i]) : '';
   });
@@ -548,7 +630,16 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'End') go(SLIDES.length - 1);
   else if (/^[1-9]$/.test(e.key) && Number(e.key) <= SLIDES.length) go(Number(e.key) - 1);
   else if (e.key === 'f' || e.key === 'а') toggleFull();
+  else if (e.key === 'r' || e.key === 'к') toggleReveal();
 });
+
+function toggleReveal() {
+  const s = SLIDES[slide];
+  if (s.type !== 'question' || s.correct == null) return;
+  revealed = !revealed;
+  update();
+  updateMenu();
+}
 
 function toggleFull() {
   if (document.fullscreenElement) document.exitFullscreen();
@@ -560,11 +651,13 @@ function buildMenu() {
   menu.pos = el('span', { class: 'm-pos' });
   menu.hidden = el('button', { class: 'm-btn', onclick: restoreHidden });
   menu.clear = el('button', { class: 'm-btn danger', text: 'Очистить ответы', onclick: clearAnswers });
+  menu.reveal = el('button', { class: 'm-btn', title: 'Клавиша R', onclick: toggleReveal });
   menu.box = el('div', { class: 'menu' }, [
     el('button', { class: 'm-btn', text: '←', title: 'Назад (стрелка влево)', onclick: () => go(slide - 1) }),
     menu.pos,
     el('button', { class: 'm-btn', text: '→', title: 'Вперёд (стрелка вправо)', onclick: () => go(slide + 1) }),
     el('span', { class: 'm-sep' }),
+    menu.reveal,
     menu.hidden,
     menu.clear,
     el('button', { class: 'm-btn', text: '⛶', title: 'Полный экран (F)', onclick: toggleFull })
@@ -591,6 +684,8 @@ function updateMenu() {
   menu.hidden.textContent = 'Вернуть скрытые (' + h + ')';
   menu.clear.hidden = !isQ && s.type !== 'join';
   menu.clear.textContent = s.type === 'join' ? 'Обнулить счётчик' : 'Очистить ответы';
+  menu.reveal.hidden = !(isQ && s.correct != null);
+  menu.reveal.textContent = revealed ? 'Скрыть ответ (R)' : 'Показать ответ (R)';
 }
 
 function restoreHidden() {
