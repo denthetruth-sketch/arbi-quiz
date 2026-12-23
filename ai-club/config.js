@@ -142,7 +142,7 @@ export const SLIDES = [
     title: 'Посмотрите это видео',
     hint: 'Потом угадаем, сколько времени ушло на его создание',
     videos: [
-      { src: 'video/factory.mp4', label: '' }
+      { src: 'video/factory-2.mp4', label: '' }
     ]
   },
   {
