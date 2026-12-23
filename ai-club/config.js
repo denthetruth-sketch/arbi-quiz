@@ -114,8 +114,8 @@ export const SLIDES = [
     title: 'Одно видео снято с человеком, другое — ИИ-аватар',
     hint: 'Смотрите внимательно: на следующем слайде голосуем',
     videos: [
-      { src: 'video/avatar-1.mp4', label: '1' },
-      { src: 'video/avatar-2.mp4', label: '2' }
+      { src: 'video/duel-1.mp4', label: '1' },
+      { src: 'video/duel-2.mp4', label: '2' }
     ]
   },
   {
@@ -125,8 +125,8 @@ export const SLIDES = [
     title: 'Какое видео сделал ИИ?',
     hint: 'Выбери 1 или 2. Можно поменять.',
     options: ['Видео 1', 'Видео 2'],
-    videos: ['video/avatar-1.mp4', 'video/avatar-2.mp4'],
-    correct: 1                // ИИ-аватар — второе видео (avatar-2.mp4); клавиша R показывает ответ
+    videos: ['video/duel-1.mp4', 'video/duel-2.mp4'],
+    correct: 0                // ИИ-аватар — первое видео (duel-1.mp4); клавиша R показывает ответ
   },
   {
     type: 'talk',
