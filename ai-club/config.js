@@ -158,7 +158,7 @@ export const SLIDES = [
     type: 'talk',
     n: 2,
     topic: 'Контент с ИИ на потоке',
-    title: 'Контент-завод',
+    title: 'Контент-завод своими руками',
     speaker: 'Сергей Сизов',
     role: ''
   },
