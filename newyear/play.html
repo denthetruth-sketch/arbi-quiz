@@ -2,13 +2,15 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Новогодний квиз Insight Place</title>
-<link rel="stylesheet" href="./styles.css">
+<link rel="icon" href="./logo.png">
+<link rel="stylesheet" href="./style.css">
 </head>
-<body>
-<div id="offline" class="offline" hidden>Нет связи — ответ не уйдёт</div>
-<div id="root" class="play"></div>
+<body class="phone">
+<canvas id="snow"></canvas>
+<div id="offline" class="offline" hidden>Нет связи. Ответ не уйдёт.</div>
+<div id="root"></div>
 <script type="module" src="./play.js"></script>
 </body>
 </html>

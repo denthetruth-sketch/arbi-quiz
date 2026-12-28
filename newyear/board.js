@@ -1,485 +1,354 @@
-// Табло на проекторе. Только показывает состояние, ничего не пишет.
+// Большой экран. Показывает игру; нажимать можно только кнопки табло во втором раунде.
 
-import {
-  QUIZ, MAX_TEAMS, DEFAULT_ROOM, R, onValue, onConnection, serverNow,
-  stepAt, roundOf, questionOf, roundLabel, keyOf,
-  fmtClock, sortedTeams, ranked, el, ROOM
-} from './shared.js';
+import { R1, R2 } from './data.js';
+import * as G from './game.js';
+import { ROOM, QUERY, R, set, update, watch, el, mount, runClocks, snow, tree } from './db.js';
 
 const root = document.getElementById('root');
-const offlineBar = document.getElementById('offline');
-const LETTERS = ['A', 'B', 'C', 'D'];
-
+const STEPS = G.buildSteps(R1);
 let data = {};
-let clockNodes = [];
-
-onConnection((ok) => { offlineBar.hidden = ok; });
-
-onValue(R(), (snap) => {
-  data = snap.val() || {};
-  render();
-});
+const st = () => data.state || {};
+const step = () => STEPS[Math.min(STEPS.length - 1, st().step || 0)];
+const list = () => G.playerList(data.players);
+const byId = (id) => list().find((p) => p.id === id) || { name: '', num: '' };
 
 // ---------- каркас ----------
 
-function head(ctx) {
-  return el('div', { class: 'bhead' }, [
-    el('div', { class: 'ip-word' }, [el('b', { text: 'INSIGHT' }), el('span', { text: 'PLACE' })]),
-    el('div', { class: 'grow' }),
-    el('div', { class: 'bctx', text: ctx || QUIZ.title })
-  ]);
+function head(right, dark) {
+  return el('header', { class: 'top' },
+    el('img', { class: 'logo', src: dark ? './logo-white.png' : './logo.png', alt: 'Insight Place' }),
+    el('span', { class: 'grow' }),
+    right && el('span', { class: 'pill', text: right }));
+}
+const bar = () => el('div', { class: 'bar' }, el('i', { 'data-bar': '' }));
+const clockBig = () => el('div', { class: 'clock', 'data-clock': '' });
+const tag = (p) => el('b', { class: 'num', text: p.num });
+
+function dark(kids, side) {
+  return el('section', { class: 'screen dark grain' }, head(null, true),
+    el('div', { class: 'hero' }, el('div', { class: 'hero-l' }, kids), side || tree()));
 }
 
-function foot(right) {
-  return el('div', { class: 'bfoot' }, [
-    el('span', { text: 'insightplaces.com' }),
-    el('span', { class: 'mid', text: 'INSIGHT PLACE · ПХУКЕТ' }),
-    el('div', { class: 'grow' }),
-    el('span', { class: 'right', text: right || QUIZ.footer || '' })
-  ]);
+function whoDone(label, done) {
+  const l = list();
+  return el('footer', { class: 'who' },
+    el('span', { class: 'who-l', text: label + ' ' + l.filter((p) => done[p.id] != null).length + ' из ' + l.length }),
+    l.map((p) => el('span', { class: 'chip' + (done[p.id] != null ? ' on' : '') }, tag(p), p.name)));
 }
-
-function timerBar() {
-  const bar = el('div', { class: 'bbar' }, [el('i', {})]);
-  clockNodes.push({ kind: 'bar', node: bar });
-  return bar;
-}
-
-function timerClock() {
-  const c = el('div', { class: 'clock', text: '—' });
-  clockNodes.push({ kind: 'clock', node: c });
-  return c;
-}
-
-// ---------- звук таймера ----------
-// Браузер не даёт сайту играть звук, пока по странице не кликнули,
-// поэтому звук включается кнопкой в углу табло — один раз после открытия.
-
-const SOUND_KEY = 'insight-ny:board-sound';
-let audio = null;
-let soundOn = false;
-let lastTickSec = null;
-try { soundOn = localStorage.getItem(SOUND_KEY) === '1'; } catch (e) { soundOn = false; }
-
-const soundBtn = el('button', { class: 'sound-btn', onclick: toggleSound });
-document.body.appendChild(soundBtn);
-
-function soundReady() {
-  return soundOn && audio && audio.state === 'running';
-}
-
-function paintSoundBtn() {
-  soundBtn.textContent = soundReady() ? '🔊 Звук' : soundOn ? '🔈 Нажмите для звука' : '🔇 Звук';
-  soundBtn.classList.toggle('on', soundReady());
-}
-
-function toggleSound() {
-  if (soundOn && soundReady()) {
-    soundOn = false;
-  } else {
-    soundOn = true;
-    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
-    audio.resume().then(paintSoundBtn);
-  }
-  try { localStorage.setItem(SOUND_KEY, soundOn ? '1' : '0'); } catch (e) { /* приватный режим */ }
-  paintSoundBtn();
-}
-paintSoundBtn();
-
-let noise = null;
-function playTick(tock, loud) {
-  if (!soundReady()) return;
-  if (!noise) {
-    noise = audio.createBuffer(1, Math.floor(audio.sampleRate * 0.05), audio.sampleRate);
-    const ch = noise.getChannelData(0);
-    for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
-  }
-  const t = audio.currentTime;
-  const src = audio.createBufferSource();
-  src.buffer = noise;
-  const bp = audio.createBiquadFilter();
-  bp.type = 'bandpass';
-  bp.frequency.value = tock ? 2200 : 3200;
-  bp.Q.value = 6;
-  const g = audio.createGain();
-  g.gain.setValueAtTime(loud ? 1.6 : 0.8, t);
-  g.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
-  src.connect(bp).connect(g).connect(audio.destination);
-  src.start(t);
-  src.stop(t + 0.05);
-}
-
-function tickClocks() {
-  const st = data.state || {};
-  const end = st.timerEnd || 0;
-  const dur = (st.timerDur || 0) * 1000;
-  const left = end ? Math.max(0, end - serverNow()) : 0;
-  const warn = end > 0 && left <= 10000 && left > 0;
-
-  // тик раз в секунду, пока идёт таймер; последние 10 секунд — громче
-  const running = end > 0 && left > 0 && !st.locked;
-  const sec = running ? Math.ceil(left / 1000) : null;
-  if (sec !== lastTickSec) {
-    if (sec != null && lastTickSec != null) playTick(sec % 2 === 0, sec <= 10);
-    lastTickSec = sec;
-  }
-
-  clockNodes.forEach(({ kind, node }) => {
-    if (kind === 'clock') {
-      node.textContent = end ? fmtClock(left) : '—';
-      node.classList.toggle('warn', warn);
-    } else {
-      const pct = end && dur ? Math.max(0, Math.min(100, (left / dur) * 100)) : 0;
-      node.firstChild.style.width = pct + '%';
-      node.classList.toggle('warn', warn);
-    }
-  });
-  requestAnimationFrame(tickClocks);
-}
-requestAnimationFrame(tickClocks);
 
 // ---------- экраны ----------
 
-function screenLobby() {
-  const teams = sortedTeams(data.teams);
-  const joinUrl = location.href.replace(/board\.html.*$/, 'play.html') + (ROOM !== DEFAULT_ROOM ? '?room=' + ROOM : '');
-
-  // игроков может быть много: показываем последних подключившихся, остальные — числом
-  const SHOW = 36;
-  const recent = teams.slice(-SHOW);
-  const rows = recent.map((t) => el('div', { class: 'join-row' }, [el('i', {}), el('span', { text: t.name })]));
-  if (teams.length > SHOW) rows.unshift(el('div', { class: 'join-row more' }, [el('span', { text: 'и ещё ' + (teams.length - SHOW) })]));
-  if (!teams.length) rows.push(el('div', { class: 'join-row empty' }, [el('i', {}), el('span', { text: 'ждём первых игроков…' })]));
-
-  const qrImg = el('img', { alt: '', src: './qr.png' });
-  qrImg.onerror = () => { qrImg.replaceWith(el('div', { class: 'qr-url', text: joinUrl })); };
-
-  return [
-    head(QUIZ.date || ''),
-    el('div', { class: 'lobby' }, [
-      el('div', { class: 'lobby-left' }, [
-        QUIZ.eyebrow ? el('div', { class: 'lobby-eyebrow', text: QUIZ.eyebrow }) : null,
-        el('h1', { class: 'lobby-title serif', text: QUIZ.title }),
-        el('p', { class: 'lobby-sub', text: QUIZ.subtitle }),
-        el('div', { class: 'lobby-how', text: 'Наведите камеру на QR-код, впишите имя и отвечайте со своего телефона.' })
-      ]),
-      el('div', { class: 'lobby-right' }, [
-        el('div', { class: 'qr-card' }, [qrImg]),
-        el('div', { class: 'join-card' }, [
-          el('div', { class: 'join-head' }, [
-            el('div', { class: 'lbl', text: 'ПОДКЛЮЧИЛИСЬ' }),
-            el('div', { class: 'grow' }),
-            el('b', { text: String(teams.length) })
-          ]),
-          el('div', { class: 'join-list' }, rows)
-        ])
-      ])
-    ]),
-    foot()
-  ];
+let qrCache;
+function qr(url) {
+  if (!qrCache) {
+    const q = window.qrcode(0, 'M');
+    q.addData(url);
+    q.make();
+    qrCache = q.createDataURL(12, 0);
+  }
+  return qrCache;
 }
 
-function screenRound(step) {
-  const r = roundOf(step);
-  const stats = (r.stats || []).map((s) =>
-    el('div', { class: 'rstat' }, [el('b', { text: s.v }), el('span', { text: s.l })])
-  );
-  if (r.note) stats.push(el('div', { class: 'rnote' }, [
-    el('b', { text: r.note.title }),
-    el('span', { text: r.note.text })
-  ]));
-
-  return [
-    head(),
-    el('div', { class: 'bbody', style: 'gap:2rem;justify-content:center' }, [
-      el('div', { class: 'chip out', style: 'align-self:flex-start', text: 'РАУНД ' + r.n }),
-      el('h1', { class: 'rtitle serif', text: r.name }),
-      el('p', { class: 'rintro', text: r.intro }),
-      el('div', { class: 'rstats', style: 'margin-top:1rem' }, stats)
-    ]),
-    foot()
-  ];
+function lobby() {
+  const url = location.href.replace(/board\.html.*$/, 'play.html') + QUERY;
+  const l = list();
+  return dark([
+    el('p', { class: 'eyebrow', text: '29 декабря, 11:00' }),
+    el('h1', { class: 'display' }, 'Новогодний ', el('em', { text: 'квиз' })),
+    el('p', { class: 'lead', text: 'Наведите камеру на код и напишите своё имя. Каждый играет сам за себя.' }),
+    el('div', { class: 'joined' },
+      l.length ? l.map((p) => el('span', { class: 'chip big' }, tag(p), p.name)) : el('span', { class: 'chip big ghost', text: 'Ждём игроков' }))
+  ], el('div', { class: 'qr' }, el('img', { src: qr(url), alt: 'QR-код для входа' }), el('span', { text: url.replace(/^https?:\/\//, '') })));
 }
 
-function screenBet(step) {
-  const r = roundOf(step);
-  const bets = (data.bets || {})[keyOf(step)] || {};
-  const teams = sortedTeams(data.teams);
+const INTRO = {
+  1: ['Три блока: вопросы, кадры из фильмов, ёлки.', 'Отвечаете со своего телефона.', 'Верный ответ: 1 балл.'],
+  2: ['Выбираете тему и цену, на ответ 15 секунд.', 'За ошибку баллы не снимаются.', 'Ответили с первого раза: бонусный вопрос.', 'Каждые 100 на табло: 1 балл в общий счёт.'],
+  3: ['Допишите фразу так, чтобы вам поверили. Потом ищем, где правда.', 'Нашли или сами написали правду: 2 балла.', 'Поверили в вашу выдумку: по баллу за каждого.']
+};
+const rules = (a) => el('ul', { class: 'rules' }, a.map((t) => el('li', { text: t })));
 
-  const cards = (teams.length > 12 ? [] : teams).map((t) => {
-    const done = bets[t.id] != null;
-    return el('div', { class: 'bet-team' + (done ? ' done' : '') }, [
-      el('div', { class: 'nm', text: t.name }),
-      el('div', { class: 'st', text: done ? 'СТАВКА ПРИНЯТА' : 'думает…' })
-    ]);
-  });
+const intro = (s) => dark([
+  el('p', { class: 'eyebrow', text: 'Раунд ' + s.round }),
+  el('h1', { class: 'display', text: G.ROUND_NAMES[s.round] }),
+  rules(INTRO[s.round])
+]);
 
-  const range = r.betMax == null ? 'от 1 до всех своих баллов' : 'от ' + r.betMin + ' до ' + r.betMax + ' баллов';
+const block = (s) => {
+  const b = R1[s.bi];
+  const n = b.q.length;
+  return dark([
+    el('p', { class: 'eyebrow', text: 'Раунд 1, блок ' + (s.bi + 1) }),
+    el('h1', { class: 'display', text: b.name }),
+    rules([b.intro, n + ' ' + G.plural(n, 'вопрос', 'вопроса', 'вопросов') + ', на ответ ' + b.sec + ' секунд.'])
+  ]);
+};
 
-  return [
-    head(roundLabel(r) + ' · СТАВКИ'),
-    el('div', { class: 'bbody', style: 'gap:2.5rem;justify-content:center;align-items:center;text-align:center' }, [
-      el('h1', { class: 'rtitle serif', text: 'ДЕЛАЕМ СТАВКУ' }),
-      el('p', { class: 'rintro', style: 'text-align:center', text: 'Вопрос вы ещё не видели. Ставка ' + range + ' — и назад её уже не забрать.' }),
-      el('div', { class: 'bet-grid' }, cards),
-      el('div', { class: 'counter', style: 'font-size:1.25rem', text: Object.keys(bets).length + ' / ' + teams.length + ' поставили' })
-    ]),
-    foot('СТАВКА ДЕЛАЕТСЯ ДО ВОПРОСА')
-  ];
+function question(s, reveal) {
+  const b = R1[s.bi];
+  const q = b.q[s.qi];
+  const ans = (data.answers || {})[G.qKey(s)] || {};
+  const right = list().filter((p) => ans[p.id] != null && Number(ans[p.id]) === q.c);
+  const opts = el('div', { class: 'opts n' + q.o.length }, q.o.map((t, i) =>
+    el('div', { class: 'opt' + (reveal ? (i === q.c ? ' yes' : ' no') : '') },
+      el('b', { text: G.LETTERS[i] }), el('span', { text: t }))));
+  const ex = reveal && q.ex && el('p', { class: 'explain', text: q.ex });
+  const title = el('h2', { class: 'question', text: q.t });
+  return el('section', { class: 'screen' + (q.img ? ' with-img' : '') },
+    head('Блок ' + (s.bi + 1) + ' · ' + (s.qi + 1) + ' из ' + b.q.length),
+    reveal ? el('div', { class: 'bar off' }) : bar(),
+    q.img
+      ? el('div', { class: 'split fit' },
+        el('div', { class: 'photo' }, el('img', { src: './img/' + q.img + '.jpg', alt: '' })),
+        el('div', { class: 'col' }, reveal ? null : clockBig(), title, opts, ex))
+      : el('div', { class: 'col wide fit' },
+        el('div', { class: 'qrow' }, title, reveal ? null : clockBig()), opts, ex),
+    reveal
+      ? el('footer', { class: 'who' }, el('span', { class: 'who-l', text: right.length ? 'Угадали' : 'Никто не угадал' }),
+        right.map((p) => el('span', { class: 'chip on' }, tag(p), p.name)))
+      : whoDone('Ответили', ans));
 }
 
-function statusStrip(step) {
-  const answers = (data.answers || {})[keyOf(step)] || {};
-  const teams = sortedTeams(data.teams);
-  const chips = (teams.length > 14 ? [] : teams).map((t) => {
-    const on = answers[t.id] != null;
-    return el('div', { class: 'tchip' + (on ? ' on' : '') }, [el('i', {}), el('span', { text: t.name })]);
-  });
-  return el('div', { class: 'status' }, [
-    el('div', { class: 'lbl', text: 'ОТВЕТИЛИ' }),
-    ...chips,
-    el('div', { class: 'grow' }),
-    el('div', { class: 'counter', text: Object.keys(answers).length + ' / ' + teams.length })
+function table(s) {
+  const rows = G.ranking(data);
+  const cols = s.type === 'final'
+    ? [['Раунд 1', (r) => G.fmt(r.r1)], ['Раунд 2', (r) => G.fmt(r.r2)], ['Раунд 3', (r) => G.fmt(r.r3)], ['Сумма', (r) => G.fmt(r.total)]]
+    : s.round === 2
+      ? [['Раунд 1', (r) => G.fmt(r.r1)], ['Табло', (r) => G.fmt(r.board)], ['Раунд 2', (r) => G.fmt(r.r2)], ['Сумма', (r) => G.fmt(r.total)]]
+      : [['Баллы', (r) => G.fmt(r.r1)]];
+  if (s.type === 'final' && data.tb && !data.tb.closed) return tie();
+  return el('section', { class: 'screen' }, head(s.type === 'final' ? 'Все раунды' : 'Раунд ' + s.round),
+    el('h2', { class: 'section', text: s.type === 'final' ? 'Общая таблица' : 'После раунда ' + s.round }),
+    el('div', { class: 'table', style: '--c:' + cols.length },
+      el('div', { class: 'tr-h' }, el('span'), el('span'), cols.map(([n]) => el('span', { text: n }))),
+      rows.map((r) => el('div', { class: 'tr-r' + (r.place === 1 && r.total > 0 ? ' first' : '') },
+        el('b', { class: 'place', text: r.place }),
+        el('span', { class: 'nm' }, r.name, r.diff != null && s.type === 'final' && rows.some((x) => x !== r && x.total === r.total)
+          ? el('small', { text: 'ошибка ' + r.diff + ' ' + G.plural(r.diff, 'минута', 'минуты', 'минут') }) : null),
+        cols.map(([, f], i) => el('span', { class: i === cols.length - 1 ? 'sum' : '', text: f(r) }))))));
+}
+
+const tie = () => el('section', { class: 'screen' }, head('Ничья'), bar(),
+  el('div', { class: 'col wide fit' }, el('div', { class: 'qrow' },
+    el('h2', { class: 'question', text: 'Сколько минут осталось до Нового года на Пхукете?' }), clockBig()),
+  el('p', { class: 'explain', text: 'Без часов и телефона. Напишите число, побеждает самый близкий ответ.' })),
+  whoDone('Написали', data.tb.answers || {}));
+
+function end() {
+  const rows = G.ranking(data);
+  const win = rows.filter((r) => r.place === 1);
+  const rest = rows.filter((r) => r.place === 2 || r.place === 3);
+  if (!win.length) return dark([el('h1', { class: 'display', text: 'С Новым годом' })]);
+  return dark([
+    el('p', { class: 'eyebrow', text: win.length > 1 ? 'Победители' : 'Победитель' }),
+    el('h1', { class: 'display' + (win.length > 1 ? ' small' : ''), text: win.map((r) => r.name).join(', ') }),
+    el('p', { class: 'lead', text: G.points(win[0].total) }),
+    el('div', { class: 'joined' }, rest.map((r) => el('span', { class: 'chip big' }, el('b', { class: 'num', text: r.place }), r.name + ' · ' + G.fmt(r.total)))),
+    el('p', { class: 'lead wish', text: 'С Новым годом. Спасибо, что играли.' })
   ]);
 }
 
-function screenQuestion(step) {
-  const r = roundOf(step);
-  const q = questionOf(step);
-  const isMc = r.kind === 'mc';
+// ---------- раунд 2 ----------
 
-  const qhead = el('div', { class: 'qhead' }, [
-    el('div', { class: 'chip out', text: q.tag || ((isMc ? 'ВОПРОС ' : 'СТАВКА ') + (step.qi + 1)) }),
-    el('div', { class: 'grow' }),
-    isMc
-      ? el('div', { class: 'chip pts' }, [
-          el('b', { text: String(r.points) }),
-          el('span', { text: r.points === 1 ? 'БАЛЛ' : 'БАЛЛА' })
-        ])
-      : el('div', { class: 'chip', text: 'СТАВКА НА КОНУ' }),
-    timerClock()
-  ]);
+function openCell(cell) {
+  if (step().type !== 'r2') return;
+  const next = G.r2Act(data.r2, data.players, { type: 'open', cell }, R2);
+  if (next) { set(R('r2'), next); update(R('state'), { timerEnd: null, timerDur: null }); }
+}
 
-  const body = [];
-  if (isMc) {
-    body.push(el('div', { class: 'opts' }, q.options.map((o, i) =>
-      el('div', { class: 'opt' }, [
-        el('div', { class: 'letter', text: LETTERS[i] }),
-        el('div', { class: 'body', text: o })
-      ])
-    )));
-  } else {
-    body.push(el('div', {
-      style: 'flex-grow:1;display:flex;align-items:center;justify-content:center;background:var(--card);border:1px solid var(--line);border-radius:1rem;padding:2rem;'
-    }, [
-      el('div', {
-        style: 'font-size:1.375rem;color:var(--dim);font-style:italic;text-align:center'
-      }, ['Вариантов ответа нет — команда фиксирует свой ответ на телефоне'])
-    ]));
+function players2(cur) {
+  const sc = (data.r2 || {}).scores || {};
+  return el('footer', { class: 'p2' }, list().map((p) =>
+    el('div', { class: 'p2c' + (p.id === cur ? ' cur' : '') },
+      el('span', { class: 'p2n' }, tag(p), el('span', { text: p.name })),
+      el('b', { text: G.fmt(sc[p.id] || 0) }))));
+}
+
+function round2() {
+  const r2 = data.r2 || {};
+  const o = r2.open;
+  if (!o) {
+    const turn = byId(r2.turn);
+    return el('section', { class: 'screen r2' }, head(turn.name ? 'Выбирает №' + turn.num + ', ' + turn.name : 'Ответ за 300'),
+      el('div', { class: 'grid' }, R2.map((t, ti) => el('div', { class: 'gc' },
+        el('div', { class: 'theme', text: t.name }),
+        t.cells.map((c, ci) => {
+          const k = G.cellKey(ti, ci);
+          return el('button', { class: 'cell', type: 'button', disabled: !!(r2.played || {})[k], onclick: () => openCell(k), text: c.p });
+        })))),
+      players2(r2.turn));
   }
+  const cell = G.cellOf(R2, o.cell);
+  const theme = R2[o.cell.split('_')[0]].name;
+  const who = byId(o.phase === 'q' ? o.ans : o.won || o.chooser);
+  const label = theme + ' · ' + G.priceOf(cell);
 
-  return [
-    head(roundLabel(r)),
-    timerBar(),
-    qhead,
-    el('h1', { class: 'qtext' + (q.text.length > 260 ? ' xsmall' : q.text.length > 180 ? ' small' : ''), text: q.text }),
-    ...body,
-    statusStrip(step),
-    foot()
-  ];
-}
-
-function screenReveal(step) {
-  const r = roundOf(step);
-  const q = questionOf(step);
-  const isMc = r.kind === 'mc';
-
-  const nodes = [
-    head(roundLabel(r) + ' · ОТВЕТ'),
-    el('div', { class: 'chip out', style: 'align-self:flex-start', text: 'ОТВЕТ' })
-  ];
-
-  if (isMc) {
-    nodes.push(el('div', { class: 'answer' }, [
-      el('div', { class: 'letter', text: LETTERS[q.correct] }),
-      el('div', { class: 'body', text: q.options[q.correct] })
-    ]));
-  } else {
-    nodes.push(el('div', { class: 'answer' }, [
-      el('div', { class: 'body', style: 'font-size:calc(2.75rem * var(--fit, 1))', text: q.answerLabel })
-    ]));
+  if (o.phase === 'surprise') {
+    const s = G.SURPRISES[cell.s];
+    const me = byId(o.chooser);
+    const sc = (r2.scores || {});
+    const t = o.target && byId(o.target);
+    let res = null;
+    if (o.done) {
+      res = {
+        flip: me.name + ': теперь ' + G.fmt(sc[o.chooser] || 0) + '.',
+        luck: me.name + ' получает ' + G.LUCK + '.',
+        gift: t && me.name + ' дарит ' + G.GIFT + '. Получает ' + t.name + '.',
+        swap: t && me.name + ' и ' + t.name + ' поменялись баллами.',
+        double: 'Цена вопроса: ' + G.priceOf(cell) + '.'
+      }[cell.s];
+    }
+    return el('section', { class: 'screen r2' }, head(theme + ' · ' + cell.p),
+      el('div', { class: 'plate' }, el('span', { text: 'Сюрприз' }), el('h2', { text: s.name }), el('p', { text: res || s.text })),
+      players2(o.chooser));
   }
-
-  nodes.push(el('div', { style: 'display:flex;flex-direction:column;gap:.75rem;margin-top:1.5rem;flex-grow:1' }, [
-    el('div', { class: 'explain-lbl', text: 'РАЗБОР' }),
-    el('p', { class: 'explain', text: q.explain }),
-    q.source ? el('div', { class: 'source', text: 'Источник: ' + q.source }) : null
-  ]));
-
-  nodes.push(foot('ТЕПЕРЬ ПОНЯТНО'));
-  return nodes;
+  const bonus = o.phase === 'b' || o.phase === 'ba';
+  const shown = o.phase === 'a' || o.phase === 'ba';
+  const answer = bonus ? cell.ba : G.answerOf(cell);
+  let verdict = null;
+  if (o.phase === 'a') verdict = o.won ? who.name + ': +' + G.priceOf(cell) : 'Никто не ответил';
+  if (o.phase === 'ba') verdict = o.bonus === 'yes' ? who.name + ': +' + G.BONUS : 'Бонус не взят';
+  return el('section', { class: 'screen r2' }, head(bonus ? 'Бонусный вопрос · ' + G.BONUS : label), shown ? el('div', { class: 'bar off' }) : bar(),
+    el('div', { class: 'col wide fit' },
+      el('div', { class: 'qrow' }, el('div', null,
+        cell.tf && !bonus ? el('p', { class: 'eyebrow', text: 'Правда или нет?' }) : null,
+        theme === 'Что общего?' ? el('p', { class: 'eyebrow', text: 'Что общего?' }) : null,
+        el('h2', { class: 'question', text: bonus ? cell.b : cell.t })), shown ? null : clockBig()),
+      !bonus && cell.o ? el('div', { class: 'opts n3' }, cell.o.map((x, i) =>
+        el('div', { class: 'opt' + (shown ? (i === cell.c ? ' yes' : ' no') : '') }, el('b', { text: G.LETTERS[i] }), el('span', { text: x })))) : null,
+      shown && (bonus || !cell.o) ? el('div', { class: 'opt yes solo' }, el('span', { text: answer })) : null,
+      shown && !bonus && cell.ex ? el('p', { class: 'explain', text: cell.ex }) : null,
+      el('p', { class: 'verdict' }, shown ? verdict : ['Отвечает ', el('b', { text: '№' + who.num + ', ' + who.name })])),
+    players2(who.id));
 }
 
-// Место: 1 + сколько игроков набрали больше. При равенстве баллов место общее.
-const placeOf = (all, t) => 1 + all.filter((x) => x.score > t.score).length;
+// ---------- раунд 3 ----------
 
-function screenScoreboard(step) {
-  const all = ranked(data.teams);
-  const list = all.slice(0, 10);
-  const rows = list.map((t, i) => {
-    return el('div', { class: 'srow' + (placeOf(all, t) === 1 ? ' lead' : '') }, [
-      el('div', { class: 'pos', text: String(placeOf(all, t)) }),
-      el('div', { class: 'nm', text: t.name }),
-      el('div', { class: 'sc', text: String(t.score) })
-    ]);
-  });
-
-  return [
-    head('ТАБЛО'),
-    el('div', { class: 'bbody', style: 'gap:1.5rem;justify-content:center' }, [
-      el('h1', { class: 'rtitle serif', style: 'font-size:3.5rem', text: 'Топ-10 после раунда ' + roundOf(step).n }),
-      el('div', { class: 'scores' + (rows.length > 5 ? ' two' : '') }, rows.length ? rows : [el('div', { class: 'rintro', text: 'Игроков пока нет' })]),
-      all.length > 10 ? el('div', { class: 'counter', style: 'font-size:1.125rem', text: 'Всего игроков: ' + all.length + '. Своё место каждый видит на телефоне.' }) : null
-    ]),
-    foot()
-  ];
-}
-
-function screenTransition() {
-  return [
-    head('ПЕРЕХОД'),
-    el('div', { class: 'quote' }, [
-      el('div', { class: 'quote-mark', text: '“' }),
-      el('div', { style: 'width:4rem;height:2px;background:var(--orange)' }),
-      el('p', { class: 'quote-text', text: QUIZ.transition })
-    ]),
-    foot()
-  ];
-}
-
-function screenPartner() {
-  return [
-    head('О ПАРТНЁРЕ'),
-    el('div', { class: 'bbody', style: 'gap:1.75rem;justify-content:center' }, [
-      el('div', { class: 'chip out', style: 'align-self:flex-start', text: QUIZ.partner ? QUIZ.partner.label || '' : '' }),
-      el('h1', { class: 'serif', style: 'margin:0;font-size:3.25rem;line-height:1.1', text: QUIZ.partner.title }),
-      el('div', { class: 'pgrid' }, QUIZ.partner.items.map((it) =>
-        el('div', { class: 'pcard' }, [
-          el('div', { class: 'n', text: it.n }),
-          el('div', {}, [el('b', { text: it.title }), el('span', { text: it.text })])
-        ])
-      ))
-    ]),
-    foot()
-  ];
-}
-
-function screenEnd() {
-  const list = ranked(data.teams);
-  const top = list[0];
-  return [
-    head('СПАСИБО'),
-    el('div', { class: 'bbody', style: 'gap:1.75rem;justify-content:center' }, [
-      top
-        ? el('div', { class: 'winner' }, [
-            el('div', { class: 'lbl', text: 'ПОБЕДИТЕЛЬ КВИЗА' }),
-            el('div', { class: 'nm serif', text: top.name }),
-            el('div', { class: 'sc', text: top.score + ' баллов' })
-          ])
-        : el('h1', { class: 'rtitle serif', text: QUIZ.ending.title }),
-      el('div', { class: 'scores', style: 'flex-grow:0' },
-        list.slice(1, 4).map((t) =>
-          el('div', { class: 'srow' }, [
-            el('div', { class: 'pos', text: String(placeOf(list, t)) }),
-            el('div', { class: 'nm', text: t.name }),
-            el('div', { class: 'sc', text: String(t.score) })
-          ])
-        )
-      ),
-      el('div', { class: 'next-box' }, [
-        el('div', { class: 'lbl', text: QUIZ.ending.nextLabel }),
-        el('p', { text: QUIZ.ending.next })
-      ])
-    ]),
-    foot()
-  ];
+function round3() {
+  const r3 = data.r3 || {};
+  if (r3.cur == null || !r3.pub) {
+    return dark([el('p', { class: 'eyebrow', text: 'Раунд 3' }), el('h1', { class: 'display', text: 'Приготовьте телефоны' })]);
+  }
+  const k = G.pKey(r3.cur);
+  const phrase = r3.pub.t;
+  if (r3.phase === 'write') {
+    return el('section', { class: 'screen' }, head('Продолжите фразу'), bar(),
+      el('div', { class: 'col wide fit' }, el('div', { class: 'qrow' }, el('h2', { class: 'question', text: phrase }), clockBig())),
+      whoDone('Отправили', (r3.answers || {})[k] || {}));
+  }
+  const lines = (r3.lines || {})[k] || [];
+  const votes = (r3.votes || {})[k] || {};
+  const marks = (r3.marks || {})[k] || {};
+  const res = r3.phase === 'result';
+  const sc = res ? G.scorePhrase(lines, votes, marks, data.players) : {};
+  return el('section', { class: 'screen' },
+    head(res ? 'Правда' : r3.phase === 'vote' ? 'Где правда?' : 'Голоса собраны'), r3.phase === 'vote' ? bar() : el('div', { class: 'bar off' }),
+    el('div', { class: 'col wide fit' },
+      el('div', { class: 'qrow' }, el('h2', { class: 'question mid', text: phrase }), r3.phase === 'vote' ? clockBig() : null),
+      el('div', { class: 'lines' + (lines.length > 5 ? ' two' : '') }, lines.map((l, i) => {
+        const v = list().filter((p) => votes[p.id] != null && Number(votes[p.id]) === i);
+        const ok = marks['l' + i];
+        return el('div', { class: 'line' + (res ? (ok ? ' yes' : ' no') : '') },
+          el('b', { text: i + 1 }),
+          el('div', null, el('span', { class: 'lt', text: l.text }),
+            res ? el('small', { text: (l.by === 'truth' ? 'настоящий ответ' : byId(l.by).name) + (v.length ? ' · выбрали: ' + v.map((p) => p.name).join(', ') : '') }) : null));
+      }))),
+    res
+      ? el('footer', { class: 'who' }, list().map((p) => ({ p, s: (sc[p.id] || {}).sum || 0 })).sort((a, b) => b.s - a.s)
+        .map(({ p, s }) => el('span', { class: 'chip' + (s ? ' on' : '') }, tag(p), p.name + ' ' + G.signed(s))))
+      : whoDone('Проголосовали', votes));
 }
 
 // ---------- сборка ----------
 
+function view() {
+  const s = step();
+  switch (s.type) {
+    case 'lobby': return lobby();
+    case 'intro': return intro(s);
+    case 'block': return block(s);
+    case 'q': return question(s, false);
+    case 'a': return question(s, true);
+    case 'r2': return round2();
+    case 'r3': return round3();
+    case 'table': case 'final': return table(s);
+    default: return end();
+  }
+}
+
+const paint = mount(root, view);
+let shownKey = null;
 function render() {
-  clockNodes = [];
-  const st = data.state || {};
-  const step = stepAt(st.stepIdx || 0);
-
-  let nodes;
-  switch (step.type) {
-    case 'lobby': nodes = screenLobby(); break;
-    case 'round': nodes = screenRound(step); break;
-    case 'bet': nodes = screenBet(step); break;
-    case 'question': nodes = screenQuestion(step); break;
-    case 'reveal': nodes = screenReveal(step); break;
-    case 'scoreboard': nodes = screenScoreboard(step); break;
-    case 'transition': nodes = screenTransition(); break;
-    case 'partner': nodes = screenPartner(); break;
-    case 'end': nodes = screenEnd(); break;
-    default: nodes = screenLobby();
+  paint();
+  const s = st();
+  const o = (data.r2 || {}).open;
+  const key = [s.step, step().type === 'r2' ? (o ? o.cell + o.phase + (o.done || '') : '') : '', step().type === 'r3' ? (data.r3 || {}).cur + (data.r3 || {}).phase : ''].join();
+  if (key !== shownKey) {
+    shownKey = key;
+    const sec = root.firstElementChild;
+    if (sec) sec.classList.add('enter');
   }
-
-  // заставки — тёмные, со снегом; вопросы и счёт — на светлой «бумаге»
-  const dark = ['lobby', 'round', 'transition', 'end'].includes(step.type);
-  document.body.classList.toggle('dark', dark);
-
-  root.textContent = '';
-  nodes.filter(Boolean).forEach((n) => root.appendChild(n));
-  fitText();
+  document.body.classList.toggle('is-dark', !!root.querySelector('.dark'));
+  fit();
+  preload();
 }
 
-// ---------- снег на тёмных заставках ----------
-
-const snow = document.createElement('canvas');
-snow.className = 'snow';
-document.body.prepend(snow);
-const flakes = [];
-function sizeSnow() {
-  snow.width = innerWidth * devicePixelRatio;
-  snow.height = innerHeight * devicePixelRatio;
-  flakes.length = 0;
-  const n = Math.round(innerWidth * innerHeight / 9000);
-  for (let i = 0; i < n; i++) {
-    flakes.push({ x: Math.random(), y: Math.random(), r: .6 + Math.random() * 2.2, v: .00025 + Math.random() * .0007, d: Math.random() * 6.28 });
+// Длинный текст уменьшается ступеньками, пока не поместится.
+function fit() {
+  const box = root.querySelector('.fit');
+  if (!box) return;
+  let f = 1;
+  box.style.setProperty('--fit', 1);
+  while (f > 0.5 && (box.scrollHeight > box.clientHeight + 1 || box.scrollWidth > box.clientWidth + 1)) {
+    f -= 0.04;
+    box.style.setProperty('--fit', f.toFixed(2));
   }
 }
-sizeSnow();
-window.addEventListener('resize', sizeSnow);
-(function fall() {
-  const c = snow.getContext('2d');
-  c.clearRect(0, 0, snow.width, snow.height);
-  if (document.body.classList.contains('dark')) {
-    const k = devicePixelRatio;
-    flakes.forEach((f) => {
-      f.y += f.v; f.d += .01;
-      if (f.y > 1.02) { f.y = -.02; f.x = Math.random(); }
-      const x = (f.x + Math.sin(f.d) * .004) * snow.width;
-      c.globalAlpha = .25 + f.r / 4;
-      c.fillStyle = '#fff';
-      c.beginPath(); c.arc(x, f.y * snow.height, f.r * k, 0, 6.283); c.fill();
-    });
-  }
-  requestAnimationFrame(fall);
-})();
+addEventListener('resize', fit);
+document.fonts.ready.then(fit);
 
-// Вопрос, варианты и ответ — крупным шрифтом. Если длинный вопрос не влезает
-// на экран проектора, их шрифт уменьшается ступеньками, пока всё не поместится.
-function fitText() {
-  let fit = 1;
-  root.style.setProperty('--fit', '1');
-  while (fit > 0.5 && root.scrollHeight > root.clientHeight + 1) {
-    fit -= 0.05;
-    root.style.setProperty('--fit', fit.toFixed(2));
-  }
+// Все картинки загружаются заранее, чтобы кадр появился сразу.
+const keep = [];
+let preloaded = false;
+function preload() {
+  if (preloaded) return;
+  preloaded = true;
+  R1.forEach((b) => b.q.forEach((q) => { if (q.img) { const i = new Image(); i.src = './img/' + q.img + '.jpg'; keep.push(i); } }));
 }
 
-window.addEventListener('resize', fitText);
+// ---------- звук ----------
+// Браузер разрешает звук только после нажатия, поэтому кнопка нажимается один раз после открытия.
 
-render();
+const btn = document.getElementById('sound');
+let audio = null;
+btn.addEventListener('click', () => {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume().then(() => { btn.hidden = true; beep(880, 0.12); });
+});
+function beep(f, len) {
+  if (!audio || audio.state !== 'running') return;
+  const t = audio.currentTime;
+  const o = audio.createOscillator();
+  const g = audio.createGain();
+  o.frequency.value = f;
+  g.gain.setValueAtTime(0.25, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + len);
+  o.connect(g).connect(audio.destination);
+  o.start(t);
+  o.stop(t + len);
+}
+let lastSec = null;
+runClocks(st, G.clock, (left) => {
+  const sec = left == null ? null : Math.ceil(left / 1000);
+  if (sec !== lastSec) {
+    if (lastSec != null && sec != null && sec < lastSec) {
+      if (sec === 0) beep(330, 0.5);
+      else beep(sec <= 5 ? 1320 : 990, sec <= 5 ? 0.09 : 0.04);
+    }
+    lastSec = sec;
+  }
+});
+
+snow(document.getElementById('snow'), 90);
+watch((d) => { data = d; render(); });
+if (ROOM !== 'MAIN') document.title = ROOM + ' · ' + document.title;

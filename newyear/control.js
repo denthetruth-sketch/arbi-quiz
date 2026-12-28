@@ -1,376 +1,338 @@
-// Пульт ведущего. Единственный экран, который пишет состояние игры и считает баллы.
+// Пульт ведущей. Меняет экраны, начисляет баллы, видит ответы. Держите открытым один пульт.
 
-import {
-  QUIZ, STEPS, R, db, ref, onValue, set, update, remove, onConnection, serverNow,
-  stepAt, roundOf, questionOf, roundLabel, keyOf, stepTitle,
-  autoVerdicts, deltaFor, fmtClock, sortedTeams, ranked, el, ROOM, DEFAULT_ROOM, path, makeTeamCode
-} from './shared.js';
+import { R1, R2, R3, R3_MAIN } from './data.js';
+import * as G from './game.js';
+import { ROOM, QUERY, R, set, update, watch, el, mount, runClocks, now, timeLeft } from './db.js';
 
 const root = document.getElementById('root');
-const offlineBar = document.getElementById('offline');
-const LETTERS = ['A', 'B', 'C', 'D'];
-
+const STEPS = G.buildSteps(R1);
 let data = {};
-let verdictKey = null;
-let verdicts = {};
-let overrides = {};
-let clockNode = null;
+let loaded = false;
+let menu = false;
 
-onConnection((ok) => { offlineBar.hidden = ok; });
+const st = () => data.state || {};
+const idx = () => Math.min(STEPS.length - 1, st().step || 0);
+const step = () => STEPS[idx()];
+const list = () => G.playerList(data.players);
+const byId = (id) => list().find((p) => p.id === id) || { name: '—', num: '' };
+const r3 = () => data.r3 || {};
+const run = (sec) => ({ timerEnd: now() + sec * 1000, timerDur: sec });
+const stop = { timerEnd: null, timerDur: null };
 
-onValue(R(), (snap) => {
-  data = snap.val() || {};
-  giveMissingCodes();
-  render();
-});
+// ---------- ход игры ----------
 
-// Командам, которые подключились до появления кодов, код выдаёт пульт.
-function giveMissingCodes() {
-  const teams = { ...(data.teams || {}) };
-  const updates = {};
-  Object.entries(teams).forEach(([id, t]) => {
-    if (t && !t.code) {
-      const code = makeTeamCode(teams);
-      if (!code) return;
-      teams[id] = { ...t, code };
-      updates['teams/' + id + '/code'] = code;
-    }
-  });
-  if (Object.keys(updates).length) update(R(), updates);
+function pubOf(s, reveal) {
+  const q = R1[s.bi].q[s.qi];
+  const p = { k: G.qKey(s), t: q.t, o: q.o, img: q.img || null };
+  return reveal ? { ...p, c: q.c, ex: q.ex || null } : p;
 }
 
-const state = () => data.state || { stepIdx: 0 };
-const curStep = () => stepAt(state().stepIdx || 0);
-
-function timeLeft() {
-  const st = state();
-  if (!st.timerEnd) return null;
-  return Math.max(0, st.timerEnd - serverNow());
-}
-
-function tick() {
-  if (clockNode) {
-    const l = timeLeft();
-    clockNode.textContent = l == null ? 'таймер не запущен' : fmtClock(l);
+function go(i) {
+  const n = Math.max(0, Math.min(STEPS.length - 1, i));
+  const s = STEPS[n];
+  const state = { step: n, type: s.type, ...stop };
+  const up = {};
+  if (s.type === 'q') Object.assign(state, run(R1[s.bi].sec), { pub: pubOf(s) });
+  if (s.type === 'a') {
+    state.pub = pubOf(s, true);
+    up['awards/r1/' + G.qKey(s)] = G.awardsFor(R1[s.bi].q[s.qi], (data.answers || {})[G.qKey(s)], data.players);
   }
-  requestAnimationFrame(tick);
-}
-requestAnimationFrame(tick);
-
-// ---------- действия ----------
-
-function go(delta) {
-  const next = Math.max(0, Math.min(STEPS.length - 1, (state().stepIdx || 0) + delta));
-  update(R('state'), { stepIdx: next, timerEnd: null, timerDur: null, locked: false });
+  if (s.type === 'r2' && !(data.r2 || {}).turn && list().length) up['r2/turn'] = list()[0].id;
+  up.state = state;
+  menu = false;
+  update(R(), up);
 }
 
-// На стартовый экран (QR и список команд) — для всех экранов сразу.
-// Счёт и команды не трогаются; обнулить их — «Сбросить игру».
-function goHome() {
-  if ((state().stepIdx || 0) === 0) return;
-  if (!confirm('Вернуть все экраны в главное меню? Счёт и игроки останутся.')) return;
-  update(R('state'), { stepIdx: 0, timerEnd: null, timerDur: null, locked: false });
+function r2(act) {
+  const next = G.r2Act(data.r2, data.players, act, R2);
+  if (!next) return;
+  const up = { r2: next };
+  if (act.type !== 'score' && act.type !== 'turn') {
+    // ошибся — следующий отвечает сразу, поэтому время идёт заново
+    const again = act.type === 'wrong' && next.open.phase === 'q';
+    Object.assign(up, { 'state/timerEnd': again ? now() + G.ANSWER_SEC * 1000 : null, 'state/timerDur': again ? G.ANSWER_SEC : null });
+  }
+  update(R(), up);
 }
 
-function startTimer() {
-  const step = curStep();
-  const r = roundOf(step);
-  if (!r) return;
-  update(R('state'), {
-    timerEnd: serverNow() + r.seconds * 1000,
-    timerDur: r.seconds,
-    locked: false
+function startPhrase(i) {
+  const k = G.pKey(i);
+  if ((r3().done || {})[k] && !confirm('Эту фразу уже сыграли. Сыграть заново? Её баллы обнулятся.')) return;
+  const up = { 'r3/cur': i, 'r3/phase': 'write', 'r3/pub': { t: R3[i].t }, ['awards/r3/' + k]: null };
+  ['answers', 'votes', 'lines', 'marks', 'done'].forEach((x) => { up['r3/' + x + '/' + k] = null; });
+  const t = run(G.WRITE_SEC);
+  update(R(), { ...up, 'state/timerEnd': t.timerEnd, 'state/timerDur': t.timerDur });
+}
+
+function toVote() {
+  const i = r3().cur;
+  const k = G.pKey(i);
+  const t = run(G.VOTE_SEC);
+  update(R(), {
+    'r3/phase': 'vote', ['r3/lines/' + k]: G.buildLines(R3[i], (r3().answers || {})[k], ROOM + k),
+    'state/timerEnd': t.timerEnd, 'state/timerDur': t.timerDur
   });
 }
 
-function addTime(sec) {
-  const st = state();
-  const base = st.timerEnd && st.timerEnd > serverNow() ? st.timerEnd : serverNow();
-  update(R('state'), {
-    timerEnd: base + sec * 1000,
-    timerDur: (st.timerDur || 0) + sec
+function toJudge() {
+  const k = G.pKey(r3().cur);
+  update(R(), {
+    'r3/phase': 'judge', ['r3/marks/' + k]: (r3().marks || {})[k] || G.truthMarks(r3().lines[k]),
+    'state/timerEnd': null, 'state/timerDur': null
   });
 }
 
-function stopTimer() {
-  update(R('state'), { timerEnd: serverNow(), locked: true });
+function award() {
+  const k = G.pKey(r3().cur);
+  const res = G.scorePhrase(r3().lines[k], (r3().votes || {})[k], (r3().marks || {})[k], data.players);
+  const pts = {};
+  Object.entries(res).forEach(([id, x]) => { pts[id] = x.sum; });
+  update(R(), { ['awards/r3/' + k]: pts, 'r3/phase': 'result', ['r3/done/' + k]: true });
 }
 
-// Закрыть приём = остановить таймер. Открыть заново — таймер не трогаем,
-// его можно запустить снова или добавить 15 секунд.
-function toggleLock() {
-  if (state().locked) update(R('state'), { locked: false });
-  else stopTimer();
+// Само: закрыть приём, когда ответили все или вышло время. Секунда запаса — на дорогу последнего ответа.
+function auto() {
+  if (!loaded) return;
+  const s = step();
+  const ended = st().timerEnd && now() > st().timerEnd + 1000;
+  if (s.type === 'r3' && r3().cur != null) {
+    const k = G.pKey(r3().cur);
+    const all = (x) => list().length > 0 && list().every((p) => (x || {})[p.id] != null);
+    if (r3().phase === 'write' && (ended || all((r3().answers || {})[k]))) toVote();
+    else if (r3().phase === 'vote' && (ended || all((r3().votes || {})[k]))) toJudge();
+  }
+  if (s.type === 'a') {
+    // ответ, долетевший в последний момент или введённый с пульта, тоже считается
+    const key = G.qKey(s);
+    const want = G.awardsFor(R1[s.bi].q[s.qi], (data.answers || {})[key], data.players);
+    const have = ((data.awards || {}).r1 || {})[key] || {};
+    if (Object.keys(want).some((id) => want[id] !== have[id])) set(R('awards/r1/' + key), want);
+  }
 }
 
-// Вердикты пересчитываются каждый раз из текущих ответов и команд:
-// раньше они запоминались при первом показе разбора и потом не обновлялись,
-// поэтому ответ, пришедший позже, или команда, переподключившаяся под новым id,
-// получали «неверно». Ручные переключения ведущего хранятся отдельно и не теряются.
-function ensureVerdicts(step) {
-  const key = keyOf(step);
-  if (verdictKey !== key) { overrides = {}; verdictKey = key; }
-  const r = roundOf(step);
-  const q = questionOf(step);
-  const ids = sortedTeams(data.teams).map((t) => t.id);
-  const answers = (data.answers || {})[key] || {};
-  verdicts = autoVerdicts(r, q, ids, answers);
-  Object.keys(overrides).forEach((id) => { if (id in verdicts) verdicts[id] = overrides[id]; });
+// ---------- кусочки интерфейса ----------
+
+const btn = (text, fn, cls, off) => el('button', { type: 'button', class: 'btn sm ' + (cls || 'light'), onclick: fn, disabled: !!off, text });
+const panel = (title, ...kids) => el('section', { class: 'panel' }, title && el('h2', { text: title }), kids);
+const row = (...kids) => el('div', { class: 'row' }, kids);
+const note = (t) => el('p', { class: 'note', text: t });
+const tag = (p) => el('b', { class: 'num', text: p.num });
+
+function timer(sec) {
+  return row(el('span', { class: 'cclock', 'data-clock': '–:––' }),
+    btn('Старт ' + sec + ' с', () => update(R('state'), run(sec)), 'dark'),
+    btn('+15 с', () => update(R('state'), { timerEnd: Math.max(now(), st().timerEnd || 0) + 15000, timerDur: Math.ceil((timeLeft(st()) || 0) / 1000) + 15 })),
+    btn('Стоп', () => update(R('state'), { timerEnd: now() })));
 }
 
-function applyScores(step) {
-  ensureVerdicts(step);
-  const key = keyOf(step);
-  const r = roundOf(step);
-  const teams = sortedTeams(data.teams);
-  const bets = (data.bets || {})[key] || {};
-
-  const deltas = {};
-  const updates = {};
-  teams.forEach((t) => {
-    const d = deltaFor(r, verdicts[t.id] === true, bets[t.id]);
-    deltas[t.id] = d;
-    updates['teams/' + t.id + '/score'] = Math.max(0, t.score + d);
-  });
-  updates['applied/' + key] = true;
-  updates['lastKey'] = key;
-  updates['lastDeltas'] = deltas;
-  updates['lastVerdicts'] = verdicts;
-  update(R(), updates);
+function nav() {
+  const i = idx();
+  const jumps = [['Старт', 0], ['Раунд 1', 1], ['Блок 2', STEPS.findIndex((s) => s.type === 'block' && s.bi === 1)], ['Блок 3', STEPS.findIndex((s) => s.type === 'block' && s.bi === 2)],
+    ['Раунд 2', STEPS.findIndex((s) => s.type === 'intro' && s.round === 2)], ['Раунд 3', STEPS.findIndex((s) => s.type === 'intro' && s.round === 3)],
+    ['Итоги', STEPS.findIndex((s) => s.type === 'final')]];
+  return el('section', { class: 'panel navp' },
+    el('div', { class: 'where' }, el('b', { text: G.stepTitle(step(), R1) }),
+      el('span', { text: i + 1 < STEPS.length ? 'Дальше: ' + G.stepTitle(STEPS[i + 1], R1) : 'Это последний экран' })),
+    row(btn('Назад', () => go(i - 1), 'light', i === 0), btn('Вперёд', () => go(i + 1), (['r2', 'r3'].includes(step().type) ? 'light' : 'orange') + ' wide', i === STEPS.length - 1), btn('Перейти', () => { menu = !menu; render(); })),
+    menu ? row(jumps.map(([t, n]) => btn(t, () => go(n), n === i ? 'dark' : 'light'))) : null);
 }
 
-function undoScores(step) {
-  const key = keyOf(step);
-  const deltas = data.lastDeltas || {};
-  const teams = sortedTeams(data.teams);
-  const updates = {};
-  teams.forEach((t) => {
-    const d = deltas[t.id] || 0;
-    updates['teams/' + t.id + '/score'] = Math.max(0, t.score - d);
-  });
-  updates['applied/' + key] = null;
-  updates['lastKey'] = null;
-  updates['lastDeltas'] = null;
-  updates['lastVerdicts'] = null;
-  update(R(), updates);
+function round1() {
+  const s = step();
+  const q = R1[s.bi].q[s.qi];
+  const k = G.qKey(s);
+  const ans = (data.answers || {})[k] || {};
+  return panel('Ответы: ' + list().filter((p) => ans[p.id] != null).length + ' из ' + list().length,
+    s.type === 'q' ? timer(R1[s.bi].sec) : null,
+    el('p', { class: 'qh', text: q.t }),
+    el('p', { class: 'ah', text: G.LETTERS[q.c] + '. ' + q.o[q.c] }), q.ex ? note(q.ex) : null,
+    el('div', { class: 'rows' }, list().map((p) => {
+      const a = ans[p.id];
+      return el('div', { class: 'prow' }, tag(p), el('span', { class: 'pn', text: p.name }),
+        el('div', { class: 'mini' }, q.o.map((_, i) => el('button', {
+          type: 'button', 'aria-label': p.name + ': ' + G.LETTERS[i], class: a != null && Number(a) === i ? 'on' : '',
+          onclick: () => set(R('answers/' + k + '/' + p.id), i), text: G.LETTERS[i]
+        }))));
+    })),
+    note('Завис телефон: выберите ответ за игрока здесь.'));
 }
 
-function resetGame() {
-  if (!confirm('Обнулить счёт и вернуть игру в начало? Игроки останутся.')) return;
-  const updates = { state: { stepIdx: 0, timerEnd: null, timerDur: null, locked: false }, answers: null, bets: null, applied: null, lastKey: null, lastDeltas: null, lastVerdicts: null };
-  sortedTeams(data.teams).forEach((t) => { updates['teams/' + t.id + '/score'] = 0; });
-  update(R(), updates);
-  verdictKey = null;
+function round2() {
+  const s = data.r2 || {};
+  const o = s.open;
+  const undo = btn('Отменить последнее', () => r2({ type: 'undo' }), 'light', !(s.history || []).length);
+  if (!list().length) return panel('Табло', note('Нет игроков.'));
+  if (!o) {
+    const turn = byId(s.turn);
+    const left = G.isLeftover(s, list());
+    return panel('Выбирает №' + turn.num + ', ' + turn.name,
+      left ? note('Последние вопросы: выбирают те, у кого меньше баллов.') : null,
+      el('div', { class: 'cgrid' }, R2.map((t, ti) => el('div', null, el('span', { text: t.name }), t.cells.map((c, ci) => {
+        const k = G.cellKey(ti, ci);
+        return el('button', { type: 'button', disabled: !!(s.played || {})[k], onclick: () => r2({ type: 'open', cell: k }), text: c.p + (c.s ? ' ·' : '') });
+      })))),
+      note('Точка — под кнопкой сюрприз. На большом экране её не видно.'),
+      el('p', { class: 'lbl', text: 'Передать ход' }),
+      row(list().map((p) => btn(p.num + ' ' + p.name, () => r2({ type: 'turn', pid: p.id }), p.id === s.turn ? 'dark' : 'light'))),
+      row(undo));
+  }
+  const cell = G.cellOf(R2, o.cell);
+  const title = R2[o.cell.split('_')[0]].name + ', ' + cell.p;
+  const chooser = byId(o.chooser);
+  if (o.phase === 'surprise') {
+    const x = G.SURPRISES[cell.s];
+    const need = cell.s === 'gift' || cell.s === 'swap';
+    return panel(title, el('p', { class: 'qh', text: 'Сюрприз: ' + x.name }), note(x.text),
+      o.done ? row(btn('К вопросу', () => r2({ type: 'question' }), 'orange wide'))
+        : need ? [el('p', { class: 'lbl', text: chooser.name + (cell.s === 'gift' ? ' дарит' : ' меняется с') }),
+          row(list().filter((p) => p.id !== o.chooser).map((p) => btn(p.num + ' ' + p.name, () => r2({ type: 'surprise', target: p.id }), 'dark')))]
+          : row(btn('Применить: ' + chooser.name, () => r2({ type: 'surprise' }), 'orange wide')),
+      row(undo));
+  }
+  const bonus = o.phase === 'b' || o.phase === 'ba';
+  const tried = (o.tried || []).length;
+  const body = [el('p', { class: 'qh', text: bonus ? 'Бонус: ' + cell.b : cell.t }),
+    !bonus && cell.o ? note(cell.o.map((t, i) => G.LETTERS[i] + '. ' + t).join('   ')) : null,
+    el('p', { class: 'ah', text: bonus ? cell.ba : G.answerOf(cell) }), !bonus && cell.ex ? note(cell.ex) : null];
+  if (o.phase === 'q') {
+    return panel(title, body, timer(G.ANSWER_SEC),
+      el('p', { class: 'lbl', text: 'Отвечает №' + byId(o.ans).num + ', ' + byId(o.ans).name + '. Попытка ' + (tried + 1) + ' из ' + Math.min(G.attemptsOf(cell), list().length) }),
+      row(btn('Верно, +' + G.priceOf(cell), () => r2({ type: 'right' }), 'orange wide'), btn('Неверно или молчит', () => r2({ type: 'wrong' }), 'dark wide')),
+      row(btn('Показать ответ', () => r2({ type: 'reveal' })), undo));
+  }
+  if (o.phase === 'b') {
+    return panel(title, body, timer(G.ANSWER_SEC), el('p', { class: 'lbl', text: 'Отвечает ' + byId(o.won).name }),
+      row(btn('Верно, +' + G.BONUS, () => r2({ type: 'bonusRight' }), 'orange wide'), btn('Неверно', () => r2({ type: 'bonusWrong' }), 'dark wide')), row(undo));
+  }
+  return panel(title, body,
+    G.canBonus(o) ? row(btn('Бонусный вопрос', () => r2({ type: 'bonus' }), 'orange wide'), btn('К табло без бонуса', () => r2({ type: 'close' })))
+      : row(btn('К табло', () => r2({ type: 'close' }), 'orange wide')),
+    row(undo));
 }
 
-function clearTeams() {
-  if (!confirm('Удалить всех игроков? Всем придётся подключиться заново.')) return;
-  update(R(), { teams: null, answers: null, bets: null, applied: null, lastKey: null, lastDeltas: null, lastVerdicts: null });
+function round3() {
+  const x = r3();
+  const done = x.done || {};
+  const active = x.cur != null && !done[G.pKey(x.cur)];
+  const next = [...R3_MAIN, ...R3.map((_, i) => i).filter((i) => !R3_MAIN.includes(i))].find((i) => !done[G.pKey(i)]);
+  const pick = panel('Фразы',
+    active ? null : next != null ? row(btn((R3_MAIN.includes(next) ? 'Открыть фразу ' : 'Запасная фраза ') + (next + 1), () => startPhrase(next), 'orange wide')) : null,
+    el('div', { class: 'rows' }, R3.map((p, i) => el('div', { class: 'prow' }, el('b', { class: 'num' + (done[G.pKey(i)] ? ' off' : ''), text: i + 1 }),
+      el('span', { class: 'pn', text: p.a + (R3_MAIN.includes(i) ? '' : ' (запасная)') }),
+      btn(done[G.pKey(i)] ? 'Сыграна' : 'Открыть', () => startPhrase(i), 'light', active && i === x.cur)))));
+  if (x.cur == null) return pick;
+
+  const k = G.pKey(x.cur);
+  const p = R3[x.cur];
+  const lines = (x.lines || {})[k] || [];
+  const votes = (x.votes || {})[k] || {};
+  const answers = (x.answers || {})[k] || {};
+  const marks = (x.marks || {})[k] || {};
+  const top = [el('p', { class: 'qh', text: p.t }), el('p', { class: 'ah', text: p.a }), note('Тоже засчитываем: ' + p.also + '.')];
+  const name = 'Фраза ' + (x.cur + 1);
+
+  if (x.phase === 'write') {
+    const wait = list().filter((q) => answers[q.id] == null);
+    return [panel(name + ': отправили ' + (list().length - wait.length) + ' из ' + list().length, top, timer(G.WRITE_SEC),
+      row(btn('Показать ответы сейчас', toVote)),
+      wait.length ? el('p', { class: 'lbl', text: 'Завис телефон: ввести ответ за игрока' }) : null,
+      el('div', { class: 'rows' }, wait.map((q) => {
+        const key = 'h' + k + q.id;
+        return el('div', { class: 'prow' }, tag(q), el('span', { class: 'pn', text: q.name }),
+          el('input', { 'data-k': key, class: 'field sm', maxlength: 60, 'aria-label': 'Ответ за ' + q.name }),
+          btn('ОК', () => { const v = root.querySelector('[data-k="' + key + '"]').value; if (G.tidyAnswer(v, p.t)) set(R('r3/answers/' + k + '/' + q.id), v); }));
+      })))];
+  }
+  if (x.phase === 'vote') {
+    const wait = list().filter((q) => votes[q.id] == null);
+    return [panel(name + ': голосов ' + (list().length - wait.length) + ' из ' + list().length, top, timer(G.VOTE_SEC),
+      row(btn('Закрыть голосование', toJudge)),
+      wait.length ? el('p', { class: 'lbl', text: 'Завис телефон: номер строки за игрока' }) : null,
+      el('div', { class: 'rows' }, wait.map((q) => el('div', { class: 'prow' }, tag(q), el('span', { class: 'pn', text: q.name }),
+        el('div', { class: 'mini' }, lines.map((l, i) => el('button', {
+          type: 'button', title: l.text, 'aria-label': q.name + ': строка ' + (i + 1), disabled: !G.canVote(lines, q.id, i),
+          onclick: () => set(R('r3/votes/' + k + '/' + q.id), i), text: i + 1
+        })))))))];
+  }
+  const judge = x.phase === 'judge';
+  const res = G.scorePhrase(lines, votes, marks, data.players);
+  return [panel(name + (judge ? ': отметьте верные строки' : ': баллы начислены'), top,
+    el('div', { class: 'rows' }, lines.map((l, i) => {
+      const v = list().filter((q) => votes[q.id] != null && Number(votes[q.id]) === i).map((q) => q.name);
+      return el('button', {
+        type: 'button', class: 'mark' + (marks['l' + i] ? ' on' : ''), disabled: !judge, 'aria-pressed': String(!!marks['l' + i]),
+        onclick: () => set(R('r3/marks/' + k), G.toggleMark(lines, marks, i))
+      }, el('i'), el('span', null, l.text, el('small', { text: (l.by === 'truth' ? 'настоящий ответ' : byId(l.by).name) + (v.length ? ' · голоса: ' + v.join(', ') : '') })));
+    })),
+    note(list().map((q) => q.name + ' ' + G.signed(res[q.id].sum)).join(', ')),
+    judge ? row(btn('Начислить баллы', award, 'orange wide')) : row(btn('Исправить отметки', () => update(R('r3'), { phase: 'judge', ['done/' + k]: null }))),
+    el('p', { class: 'lbl', text: 'История' }), note(p.story)), judge ? null : pick];
 }
 
-function removeTeam(t) {
-  if (!confirm('Удалить игрока «' + t.name + '»? Его счёт, ответы и ставки пропадут, он сможет подключиться заново.')) return;
-  const updates = { ['teams/' + t.id]: null };
-  ['answers', 'bets'].forEach((kind) => {
-    Object.entries(data[kind] || {}).forEach(([key, byTeam]) => {
-      if (byTeam && t.id in byTeam) updates[kind + '/' + key + '/' + t.id] = null;
-    });
-  });
-  if (data.lastDeltas && t.id in data.lastDeltas) updates['lastDeltas/' + t.id] = null;
-  if (data.lastVerdicts && t.id in data.lastVerdicts) updates['lastVerdicts/' + t.id] = null;
-  update(R(), updates);
+function tiePanel() {
+  const t = data.tb;
+  return panel('Ничья за призовое место',
+    note('Каждый пишет, сколько минут осталось до Нового года на Пхукете. Часы и телефон для подсказки нельзя. Места разойдутся по точности.'),
+    t && !t.closed ? [timer(45), row(btn('Показать результат', () => update(R(), { 'tb/closed': true, 'state/timerEnd': null, 'state/timerDur': null }), 'orange wide'))]
+      : row(btn('Задать вопрос', () => { const r = run(45); update(R(), { tb: { on: true }, 'state/timerEnd': r.timerEnd, 'state/timerDur': r.timerDur }); }, 'dark'), t ? btn('Убрать результат', () => set(R('tb'), null)) : null));
 }
 
-function setScore(id, value) {
-  const v = Math.max(0, Math.floor(Number(value) || 0));
-  set(ref(db, path('teams/' + id + '/score')), v);
+// ---------- игроки и ручная правка ----------
+
+function saveScore(kind, id, raw) {
+  const v = Number(String(raw).replace('−', '-').replace(/[^0-9-]/g, ''));
+  if (!Number.isFinite(v)) return;
+  if (kind === 'r2') r2({ type: 'score', pid: id, value: v });
+  else set(R('adj/' + kind + '/' + id), v - G.awardSum(data, kind, id));
 }
 
-// ---------- блоки интерфейса ----------
-
-function blockNav() {
-  const step = curStep();
-  const idx = state().stepIdx || 0;
-  return el('div', { class: 'panel' }, [
-    el('h2', { text: 'ШАГ ' + (idx + 1) + ' ИЗ ' + STEPS.length }),
-    el('div', { class: 'stepbox' }, [
-      el('button', { class: 'btn', text: '← Назад', disabled: idx === 0 ? 'disabled' : null, onclick: () => go(-1) }),
-      el('div', { class: 'stepnow' }, [
-        el('b', { text: stepTitle(step) }),
-        el('span', { text: idx + 1 < STEPS.length ? 'дальше: ' + stepTitle(stepAt(idx + 1)) : 'это последний экран' })
-      ]),
-      el('button', { class: 'btn primary', text: 'Вперёд →', disabled: idx >= STEPS.length - 1 ? 'disabled' : null, onclick: () => go(1) })
-    ])
-  ]);
+function drop(id) {
+  const p = byId(id);
+  if (!confirm('Удалить игрока ' + p.name + ' вместе с баллами?')) return;
+  const up = { ['players/' + id]: null, ['adj/r1/' + id]: null, ['adj/r3/' + id]: null, ['r2/scores/' + id]: null };
+  if ((data.r2 || {}).turn === id && list().length > 1) up['r2/turn'] = G.nextAfter(list(), id);
+  update(R(), up);
 }
 
-function blockTimer() {
-  const step = curStep();
-  const r = roundOf(step);
-  if (!r || (step.type !== 'question' && step.type !== 'bet')) return null;
-
-  clockNode = el('b', { style: 'font-size:28px;font-variant-numeric:tabular-nums' });
-
-  return el('div', { class: 'panel' }, [
-    el('h2', { text: 'ТАЙМЕР' }),
-    el('div', { class: 'row', style: 'margin-bottom:12px' }, [clockNode]),
-    el('div', { class: 'row' }, [
-      el('button', { class: 'btn teal', text: 'Старт ' + r.seconds + ' сек', onclick: startTimer }),
-      el('button', { class: 'btn', text: '+15 сек', onclick: () => addTime(15) }),
-      el('button', { class: 'btn', text: 'Стоп', onclick: stopTimer }),
-      el('button', {
-        class: 'btn ' + (state().locked ? 'danger' : 'ghost'),
-        text: state().locked ? 'Приём закрыт — открыть' : 'Закрыть приём',
-        onclick: toggleLock
-      })
-    ])
-  ]);
+function people() {
+  const rows = G.ranking(data).sort((a, b) => a.num - b.num);
+  const cell = (kind, r, v) => {
+    const key = 's' + kind + r.id;
+    const save = (e) => { if (e.target.value !== e.target.defaultValue) { const x = e.target.value; e.target.value = e.target.defaultValue; saveScore(kind, r.id, x); } };
+    return el('input', { 'data-k': key, class: 'field sm n', value: v, 'aria-label': r.name + ', ' + kind, onchange: save });
+  };
+  return panel('Игроки: ' + rows.length + ' из ' + G.MAX_PLAYERS,
+    rows.length ? el('div', { class: 'scores' },
+      ['', '', 'Р1', 'Табло', 'Р3', 'Сумма', ''].map((t) => el('span', { class: 'lbl', text: t })),
+      rows.map((r) => [tag(r), el('span', { class: 'pn' }, r.name, el('small', { text: 'код ' + r.code })),
+        cell('r1', r, r.r1), cell('r2', r, r.board), cell('r3', r, r.r3), el('b', { text: G.fmt(r.total) }),
+        el('button', { type: 'button', class: 'x', 'aria-label': 'Удалить ' + r.name, onclick: () => drop(r.id), text: '×' })])) : note('Пока никто не вошёл.'),
+    note('Любую цифру можно поправить: введите новую и нажмите Enter. В «Табло» можно уйти в минус.'));
 }
 
-function blockLive() {
-  const step = curStep();
-  if (step.type !== 'question' && step.type !== 'bet') return null;
-  const key = keyOf(step);
-  const teams = sortedTeams(data.teams);
-  const answers = (data.answers || {})[key] || {};
-  const bets = (data.bets || {})[key] || {};
-  const isBetStep = step.type === 'bet';
-  const src = isBetStep ? bets : answers;
-  const r = roundOf(step);
-
-  const rows = teams.map((t) => {
-    const v = src[t.id];
-    let txt = '—';
-    if (v != null) txt = isBetStep ? 'ставка ' + v : (r.kind === 'mc' ? LETTERS[Number(v)] : String(v));
-    return el('div', { class: 'trow' }, [
-      el('div', { class: 'nm', text: t.name }),
-      el('div', { class: 'ans', style: v != null ? 'color:var(--teal)' : '', text: txt }),
-      el('div', { class: 'sc', text: String(t.score) })
-    ]);
-  });
-
-  return el('div', { class: 'panel' }, [
-    el('h2', { text: (isBetStep ? 'СТАВКИ' : 'ОТВЕТЫ') + ' — ' + Object.keys(src).length + ' ИЗ ' + teams.length }),
-    el('div', { class: 'tlist' }, rows.length ? rows : [el('div', { class: 'muted', text: 'Игроки ещё не подключились' })])
-  ]);
+const GAME = { answers: null, awards: null, adj: null, r2: null, r3: null, tb: null, state: { step: 0, type: 'lobby' } };
+function danger() {
+  return panel('Новая игра',
+    row(btn('Обнулить счёт', () => { if (confirm('Обнулить весь счёт и вернуться к началу? Игроки останутся.')) update(R(), GAME); }),
+      btn('Удалить всех игроков', () => { if (confirm('Удалить всех игроков и весь счёт?')) update(R(), { ...GAME, players: null }); })),
+    note('После репетиции удалите игроков: номера раздаются заново.'));
 }
 
-function blockJudge() {
-  const step = curStep();
-  if (step.type !== 'reveal') return null;
-
-  ensureVerdicts(step);
-  const key = keyOf(step);
-  const r = roundOf(step);
-  const q = questionOf(step);
-  const teams = sortedTeams(data.teams);
-  const answers = (data.answers || {})[key] || {};
-  const bets = (data.bets || {})[key] || {};
-  const applied = !!((data.applied || {})[key]);
-
-  const rows = teams.map((t) => {
-    const a = answers[t.id];
-    const shown = a == null ? '—' : (r.kind === 'mc' ? LETTERS[Number(a)] : String(a));
-    const ok = verdicts[t.id] === true;
-    const d = deltaFor(r, ok, bets[t.id]);
-    return el('div', { class: 'trow' }, [
-      el('div', { class: 'nm', text: t.name }),
-      el('div', { class: 'ans', text: shown + (r.kind === 'bet' ? ' · ст. ' + (bets[t.id] != null ? bets[t.id] : '—') : '') }),
-      el('button', {
-        class: 'toggle ' + (ok ? 'yes' : 'no'),
-        text: ok ? 'Верно' : 'Неверно',
-        disabled: applied ? 'disabled' : null,
-        onclick: () => { overrides[t.id] = !ok; render(); }
-      }),
-      el('div', { class: 'dl ' + (d > 0 ? 'up' : d < 0 ? 'down' : ''), text: d === 0 ? '0' : (d > 0 ? '+' : '') + d }),
-      el('div', { class: 'sc', text: String(t.score) })
-    ]);
-  });
-
-  const answerLine = r.kind === 'mc'
-    ? 'Правильный ответ: ' + LETTERS[q.correct] + ' — ' + q.options[q.correct]
-    : 'Правильный ответ: ' + q.answerLabel;
-
-  return el('div', { class: 'panel' }, [
-    el('h2', { text: 'НАЧИСЛЕНИЕ' }),
-    el('div', { style: 'font-size:14px;margin-bottom:12px;color:var(--teal);font-weight:600', text: answerLine }),
-    q.hostHint ? el('div', { class: 'hint', style: 'margin-top:0;margin-bottom:12px', text: q.hostHint }) : null,
-    el('div', { class: 'tlist' }, rows.length ? rows : [el('div', { class: 'muted', text: 'Игроков нет' })]),
-    el('div', { class: 'row', style: 'margin-top:14px' }, [
-      applied
-        ? el('button', { class: 'btn danger', text: 'Отменить начисление', onclick: () => undoScores(step) })
-        : el('button', { class: 'btn primary', text: 'Начислить баллы', disabled: teams.length ? null : 'disabled', onclick: () => applyScores(step) }),
-      applied ? el('div', { class: 'muted', text: 'Баллы начислены' }) : el('div', { class: 'muted', text: 'Проверьте вердикты и нажмите' })
-    ])
-  ]);
-}
-
-function blockTeams() {
-  const list = ranked(data.teams);
-  const rows = list.map((t, i) => {
-    const input = el('input', { type: 'number', value: String(t.score), style: 'width:86px;padding:8px' });
-    return el('div', { class: 'trow' }, [
-      el('div', { class: 'ans', style: 'min-width:24px', text: String(i + 1) }),
-      el('div', { class: 'nm', text: t.name }),
-      el('div', { class: 'ans', style: 'min-width:0', title: 'Код для входа с другого телефона', text: (data.teams[t.id] || {}).code ? 'код ' + data.teams[t.id].code : '' }),
-      input,
-      el('button', { class: 'btn ghost', style: 'padding:8px 12px;font-size:13px', text: 'ОК', onclick: () => setScore(t.id, input.value) }),
-      el('button', { class: 'btn danger', style: 'padding:8px 12px;font-size:13px', title: 'Удалить игрока', text: '✕', onclick: () => removeTeam(t) })
-    ]);
-  });
-
-  return el('div', { class: 'panel' }, [
-    el('h2', { text: 'ИГРОКИ И СЧЁТ' }),
-    el('div', { class: 'tlist' }, rows.length ? rows : [el('div', { class: 'muted', text: 'Пока никто не подключился' })]),
-    el('div', { class: 'row', style: 'margin-top:14px' }, [
-      el('button', { class: 'btn ghost', text: 'Сбросить игру', onclick: resetGame }),
-      el('button', { class: 'btn danger', text: 'Удалить всех игроков', onclick: clearTeams })
-    ])
-  ]);
-}
-
-function blockLinks() {
-  const base = location.href.replace(/control\.html.*$/, '');
-  const suffix = ROOM !== DEFAULT_ROOM ? '?room=' + ROOM : '';
-  return el('div', { class: 'panel' }, [
-    el('h2', { text: 'ССЫЛКИ' }),
-    el('div', { class: 'muted', style: 'line-height:1.8' }, [
-      'Табло на проектор: ', el('a', { href: base + 'board.html' + suffix, target: '_blank', style: 'color:var(--orange)', text: base + 'board.html' + suffix }),
-      el('br', {}),
-      'Игрокам: ', el('a', { href: base + 'play.html' + suffix, target: '_blank', style: 'color:var(--orange)', text: base + 'play.html' + suffix })
-    ])
-  ]);
-}
-
-// ---------- сборка ----------
-
-function render() {
-  clockNode = null;
-  const step = curStep();
-
-  const nodes = [
-    el('h1', { text: 'Пульт ведущего' }),
-    el('div', { class: 'muted', text: 'Комната ' + ROOM + ' · ' + roundLabel(roundOf(step)) }),
-    blockNav(),
-    blockTimer(),
-    blockLive(),
-    blockJudge(),
-    blockTeams(),
-    blockLinks(),
-    el('div', { class: 'warnbox' }, [
-      'Начисление баллов происходит только отсюда. Если что-то посчиталось не так — правьте счёт руками в блоке «Игроки и счёт», это надёжнее, чем пересчитывать раунд.'
-    ]),
-    el('div', { class: 'row', style: 'margin-top:28px;justify-content:center' }, [
-      el('button', {
-        class: 'btn ghost', text: 'В главное меню',
-        disabled: (state().stepIdx || 0) === 0 ? 'disabled' : null,
-        onclick: goHome
-      })
-    ])
+function view() {
+  if (!loaded) return el('p', { class: 'note', text: 'Подключаемся.' });
+  const t = step().type;
+  return [
+    el('header', { class: 'ctop' }, el('img', { class: 'logo', src: './logo.png', alt: 'Insight Place' }), el('span', { class: 'grow' }),
+      el('a', { class: 'pill', href: './board.html' + QUERY, target: '_blank', text: 'Большой экран' })),
+    nav(),
+    el('div', { class: 'cols' },
+      el('div', null, t === 'q' || t === 'a' ? round1() : t === 'r2' ? round2() : t === 'r3' ? round3() : t === 'final' ? tiePanel() : null),
+      el('div', null, people(), danger()))
   ];
-
-  root.textContent = '';
-  nodes.filter(Boolean).forEach((n) => root.appendChild(n));
 }
 
-render();
+const render = mount(root, view);
+runClocks(st, G.clock);
+setInterval(auto, 300);
+watch((d) => { data = d; loaded = true; render(); });
+if (ROOM !== 'MAIN') document.title = ROOM + ' · ' + document.title;
