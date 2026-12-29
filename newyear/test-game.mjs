@@ -108,7 +108,7 @@ R3.forEach((p) => p.also.split(', ').concat(p.a).forEach((w) => assert.match(w, 
   assert.equal(s.turn, 'x5');
 }
 
-// раунд 3: пример из ТЗ
+// раунд 3: пример из ТЗ, но за правду максимум 2 (правка Den от 29 декабря)
 {
   const p = mk(7); // 1 Аня, 2 Дима, 3 Лена, 4 Марк
   const ans = { x1: 'На роликах.', x2: 'роликах', x3: 'на осликах', x4: 'лыжах', x5: 'санях', x6: 'метле', x7: 'трамвае' };
@@ -120,7 +120,7 @@ R3.forEach((p) => p.also.split(', ').concat(p.a).forEach((w) => assert.match(w, 
   assert.equal(G.canVote(L, 'x1', at('x2')), true);
   const votes = { x1: at('x2'), x2: at('x3'), x3: at('truth'), x4: at('x3') };
   const r = G.scorePhrase(L, votes, G.truthMarks(L), p);
-  assert.deepEqual([r.x1.sum, r.x2.sum, r.x3.sum, r.x4.sum, r.x5.sum], [4, 2, 4, 0, 0]);
+  assert.deepEqual([r.x1.sum, r.x2.sum, r.x3.sum, r.x4.sum, r.x5.sum], [2, 2, 4, 0, 0]);
 }
 // одинаковые выдумки: голоса складываются каждому автору, друг за друга нельзя
 {
