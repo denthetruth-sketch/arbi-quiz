@@ -357,7 +357,8 @@ export function truthMarks(lines) {
   return toggleMark(lines, {}, lines.findIndex((l) => l.by === 'truth'));
 }
 
-// Написал правду: 2. Проголосовал за верную строку: 2. За выдумку: 1 за каждый голос.
+// Написал правду или проголосовал за верную строку: 2. Вместе тоже 2, за правду больше не бывает.
+// За выдумку: 1 за каждый голос.
 export function scorePhrase(lines, votes, marks, players) {
   const ok = (i) => !!(marks || {})['l' + i];
   const out = {};
@@ -366,7 +367,7 @@ export function scorePhrase(lines, votes, marks, players) {
     const v = (votes || {})[id];
     const r = { truth: 0, vote: 0, fooled: 0 };
     if (own >= 0 && ok(own)) r.truth = 2;
-    if (v != null && canVote(lines, id, Number(v)) && ok(Number(v))) r.vote = 2;
+    if (!r.truth && v != null && canVote(lines, id, Number(v)) && ok(Number(v))) r.vote = 2;
     if (own >= 0 && !ok(own)) {
       r.fooled = Object.entries(votes || {}).filter(([pid, x]) =>
         pid !== id && lines[x] && canVote(lines, pid, Number(x)) && sameText(lines[x], lines[own])).length;
